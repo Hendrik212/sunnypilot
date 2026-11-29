@@ -43,9 +43,9 @@ def test_gates_drop_the_window(kw):
   assert "amp" not in wb.measure(_window(100.0, **kw))
 
 
-def _watch(tmp_path, params=None):
+def _watch(tmp_path, params=None, log=None):
   return wb.WobbleWatch(params or FakeParams(), status_path=str(tmp_path / "s.json"), event_log=str(tmp_path / "e.jsonl"),
-                        change_log=str(tmp_path / "c.jsonl"))
+                        change_log=str(tmp_path / "c.jsonl"), log=log or (lambda name, **kw: None))
 
 
 def _run(w, t0, seconds, **kw):
@@ -140,3 +140,14 @@ def test_set_param_source_is_logged(tmp_path):
   out = q.set_param(p, "LatHighwayKpScale", "0.7", str(tmp_path / "c.jsonl"), source="wobble")
   assert out == "LatHighwayKpScale: 0.5 -> 0.7"
   assert json.loads((tmp_path / "c.jsonl").read_text())["src"] == "wobble"
+
+
+def test_route_log_gets_events_and_ticks(tmp_path):
+  lines = []
+  w = _watch(tmp_path, log=lambda name, **kw: lines.append((name, kw)))
+  t, _ = _run(w, 0.0, 16.0 + 3 * wb.TICK_S, amp_deg=0.4)
+  w.action(t, "try")
+  kinds = [kw["wobble_event"] for name, kw in lines if name == "wobble"]
+  assert kinds[0] == "start" and kinds.count("tick") >= 2 and "suggest" in kinds and kinds[-1] == "try"
+  start = next(kw for _, kw in lines if kw["wobble_event"] == "start")
+  assert start["kind"] == "steer" and start["amp"] > 0.26 and start["kph"] == 80 and start["ratio"] < 1.0

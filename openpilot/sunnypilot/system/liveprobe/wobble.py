@@ -16,8 +16,10 @@ next LADDER step is offered: the panel (or a voice "wobble try") applies it thro
 before/after, and the driver keeps or undoes it. Below SUGGEST_V and for the lane loop it is
 display only: no live setting acts there. Nothing changes without a confirm.
 
-Status goes to STATUS_PATH (tmpfs, read by the onroad panel); events go to EVENT_LOG and the
-probe's bookmarks.
+Status goes to STATUS_PATH (tmpfs, read by the onroad panel); events go to EVENT_LOG, the probe's
+bookmarks and the route itself: cloudlog.event("wobble", wobble_event=...) lands in the rlog as a
+logMessage (start / end / suggest / try / decline / trial_result / keep / undo, plus a "tick" every
+TICK_S while an episode runs), so route analysis finds every episode in its segment.
 """
 import json
 import os
@@ -26,6 +28,8 @@ import time
 from datetime import UTC, datetime
 
 import numpy as np
+
+from openpilot.common.swaglog import cloudlog
 
 FS = 100.0
 WINDOW_S = 20.0
@@ -47,6 +51,7 @@ BLINK_CLEAR_S = 5.0
 TRIAL_NEED_S = 120.0
 COOLDOWN_S = 300.0
 STALE_S = 10.0  # the panel hides a status older than this
+TICK_S = 10.0  # route-log line while an episode runs
 NO_DATA_END_S = 30.0  # an episode ends after this long without a valid measurement (town, takeover, bends)
 
 # (param, value, label): offered in order while the current value is below the step's value
@@ -109,10 +114,13 @@ def measure(d: dict[str, np.ndarray], v_min: float = V_MIN) -> dict:
 
 
 class WobbleWatch:
-  def __init__(self, params, status_path: str = STATUS_PATH, event_log: str = EVENT_LOG, change_log: str | None = None, on_event=None):
+  def __init__(self, params, status_path: str = STATUS_PATH, event_log: str = EVENT_LOG, change_log: str | None = None, on_event=None, log=None):
     self.params = params
     self.status_path, self.event_log, self.change_log = status_path, event_log, change_log
     self.on_event = on_event  # (t, kind) -> None, e.g. the probe's bookmarks
+    self.log = log if log is not None else cloudlog.event  # (name, **fields) -> rlog logMessage
+    self.ratio: float | None = None
+    self.last_tick = 0.0
     self.lock = threading.Lock()
     self.active = False
     self.kind = ""
@@ -137,6 +145,10 @@ class WobbleWatch:
         f.write(json.dumps(entry) + "\n")
     except OSError:
       pass
+    try:
+      self.log("wobble", wobble_event=event, **kw)
+    except Exception:
+      pass
     if self.on_event is not None:
       self.on_event(t, "wobble:" + event)
 
@@ -154,7 +166,7 @@ class WobbleWatch:
   def update(self, t: float, d: dict[str, np.ndarray] | None) -> dict:
     with self.lock:
       m = measure(d) if d is not None and len(d.get("t", ())) > FS * MIN_VALID_S else {"valid_s": 0.0}
-      self.amp, self.kph = m.get("amp"), m.get("kph")
+      self.amp, self.kph, self.ratio = m.get("amp"), m.get("kph"), m.get("plan_ratio")
       if self.amp is None:
         self.above_since = None
         if self.active and self.last_valid_t is not None and t - self.last_valid_t >= NO_DATA_END_S:
@@ -173,7 +185,8 @@ class WobbleWatch:
           self.above_since = self.below_since = None
         if not self.active and self.above_since is not None and t - self.above_since >= ON_HOLD_S:
           self.active, self.kind, self.episode_amps = True, m["kind"], []
-          self._event(t, "start", kind=self.kind, amp=round(self.amp, 3), kph=round(self.kph, 0))
+          self._event(t, "start", kind=self.kind, amp=round(self.amp, 3), kph=round(self.kph, 0), ratio=round(self.ratio, 2))
+          self.last_tick = t
         elif self.active and self.below_since is not None and t - self.below_since >= OFF_HOLD_S:
           self.active = False
           self._event(t, "end", kind=self.kind, peak=round(max(self.episode_amps, default=0.0), 3))
@@ -181,6 +194,13 @@ class WobbleWatch:
         if self.active:
           self.kind = m["kind"]
           self.episode_amps.append(self.amp)
+          if t - self.last_tick >= TICK_S:
+            self.last_tick = t
+            try:
+              self.log("wobble", wobble_event="tick", kind=self.kind, amp=round(self.amp, 3), kph=round(self.kph, 0),
+                       ratio=round(self.ratio, 2))
+            except Exception:
+              pass
       self._trial_step(t, d)
       self._suggest(t)
       status = self.status(t)
