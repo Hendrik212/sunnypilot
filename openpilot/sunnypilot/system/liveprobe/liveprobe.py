@@ -14,6 +14,10 @@ with the wheel moving ~0.1 deg, invisible at SAMPLE_HZ and in the lane position.
 reads every carState (100 Hz, not conflated) with the newest carOutput / controlsState torque state
 and keeps STEER_SECONDS of compact rows (STEER_FIELDS) for query.py steer.
 
+Wheel wobble (wobble.py): every STEP_S the last 20 s of those rows are measured; the status goes to a
+tmpfs file for the onroad panel, and "wobble try|no|keep|undo" requests (panel tap or query.py) apply or
+revert one whitelisted suggestion.
+
 Bookmarks: userBookmark / bookmarkButton are single events, so they bypass the staleness cache: each one
 is stored once (BOOKMARK_KEEP) with its monotonic and UTC time and flags the row it lands in.
 """
@@ -30,6 +34,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.sunnypilot.system.liveprobe import wobble as wb
 
 SAMPLE_HZ = 5
 BUFFER_SECONDS = 180
@@ -42,8 +47,8 @@ STALE_SECONDS = 1.0  # a service silent for longer drops out of the row
 STEER_SECONDS = 180
 STEER_HZ = 100
 # t, speed m/s, wheel angle deg, angle rate deg/s, EPS motor torque, driver torque, pressed, lat active,
-# torque output (normalized), PID p / i / f (lat accel units), desired / actual lat accel
-STEER_FIELDS = ("t", "v", "ang", "ang_rate", "eps_tq", "drv_tq", "pressed", "lat", "out", "p", "i", "f", "des_la", "act_la")
+# torque output (normalized), PID p / i / f (lat accel units), desired / actual lat accel, blinker (-1 left, 1 right)
+STEER_FIELDS = ("t", "v", "ang", "ang_rate", "eps_tq", "drv_tq", "pressed", "lat", "out", "p", "i", "f", "des_la", "act_la", "blinker")
 
 SERVICES = ("modelV2", "modelDataV2SP", "radarWallsSP", "lateralTuneStateSP", "carState", "controlsState",
             "carControl", "carOutput", "liveLocationKalman", "gpsLocationExternal", "selfdriveState")
@@ -136,6 +141,14 @@ class Probe:
     self.steer: deque = deque(maxlen=int(STEER_SECONDS * STEER_HZ))
     self.bookmarks: deque = deque(maxlen=BOOKMARK_KEEP)
     self.lock = threading.Lock()
+    self.wobble: wb.WobbleWatch | None = None
+
+  def steer_arrays(self, seconds: float) -> dict[str, np.ndarray] | None:
+    rows = self.last_steer(seconds)
+    if len(rows) < 2:
+      return None
+    arr = np.asarray(rows, dtype=float)
+    return {k: arr[:, j] for j, k in enumerate(STEER_FIELDS)}
 
   def add_bookmark(self, t: float, utc: float, kind: str) -> None:
     with self.lock:
@@ -167,6 +180,10 @@ class Probe:
     if parts and parts[0] == "steer":
       seconds = float(parts[1]) if len(parts) > 1 else 60.0
       return json.dumps({"fields": STEER_FIELDS, "rows": [[round(x, 5) for x in r] for r in self.last_steer(seconds)]})
+    if parts and parts[0] == "wobble":
+      if self.wobble is None:
+        return "wobble watch not running"
+      return self.wobble.action(time.monotonic(), parts[1] if len(parts) > 1 else "")
     if parts and parts[0] == "bookmarks":
       with self.lock:
         return json.dumps({"now": time.monotonic(), "bookmarks": list(self.bookmarks)})
@@ -183,6 +200,7 @@ def steer_loop(probe: Probe, end: threading.Event) -> None:
   poller.registerSocket(sm_socks["carState"])
   out = p = i = f = des = act = 0.0
   lat = False
+  blink = 0.0
   while not end.is_set():
     for _ in poller.poll(1000):
       for name in ("carOutput", "controlsState", "carControl"):
@@ -200,8 +218,9 @@ def steer_loop(probe: Probe, end: threading.Event) -> None:
             p, i, f, des, act = ts.p, ts.i, ts.f, ts.desiredLateralAccel, ts.actualLateralAccel
       for m in messaging.drain_sock(sm_socks["carState"]):
         c = m.carState
+        blink = -1.0 if c.leftBlinker else 1.0 if c.rightBlinker else 0.0
         probe.add_steer((m.logMonoTime * 1e-9, c.vEgo, c.steeringAngleDeg, c.steeringRateDeg, c.steeringTorqueEps, c.steeringTorque,
-                         float(c.steeringPressed), float(lat), out, p, i, f, des, act))
+                         float(c.steeringPressed), float(lat), out, p, i, f, des, act, blink))
 
 
 def serve(probe: Probe, end: threading.Event, path: str = SOCKET_PATH) -> None:
@@ -240,6 +259,8 @@ def main() -> None:
   socks = {s: messaging.sub_sock(s, conflate=True) for s in SERVICES}
   bm_socks = {s: messaging.sub_sock(s, conflate=False) for s in BOOKMARK_SERVICES}
   probe, end = Probe(), threading.Event()
+  probe.wobble = wb.WobbleWatch(params, on_event=lambda t, kind: probe.add_bookmark(t, datetime.now(UTC).timestamp(), kind))
+  next_wobble = time.monotonic() + wb.STEP_S
   threading.Thread(target=serve, args=(probe, end), daemon=True).start()
   threading.Thread(target=steer_loop, args=(probe, end), daemon=True).start()
   latest: dict = {}
@@ -263,6 +284,12 @@ def main() -> None:
         probe.add(row)
       except Exception:
         cloudlog.exception("liveprobe sample failed")
+      if t >= next_wobble:
+        next_wobble = t + wb.STEP_S
+        try:
+          probe.wobble.update(t, probe.steer_arrays(wb.WINDOW_S))
+        except Exception:
+          cloudlog.exception("liveprobe wobble failed")
       time.sleep(max(0.0, 1.0 / SAMPLE_HZ - (time.monotonic() - t)))
   finally:
     end.set()

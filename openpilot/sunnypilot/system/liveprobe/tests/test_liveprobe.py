@@ -127,7 +127,7 @@ def _steer_rows(seconds=60.0, out_bias=0.0, amp=0.02, f_hz=0.5):
   rows = []
   for k in range(len(t)):
     r = {"t": t[k], "v": 23.0, "ang": ang[k], "ang_rate": 0.0, "eps_tq": 10 * out[k], "drv_tq": 0.0, "pressed": 0.0, "lat": 1.0,
-         "out": out[k], "p": 0.0, "i": 0.2, "f": -0.2, "des_la": 0.0, "act_la": 0.0}
+         "out": out[k], "p": 0.0, "i": 0.2, "f": -0.2, "des_la": 0.0, "act_la": 0.0, "blinker": 0.0}
     rows.append([r[f] for f in lp.STEER_FIELDS])
   return {"fields": list(lp.STEER_FIELDS), "rows": rows}
 

@@ -14,13 +14,19 @@ walls) and -/+ rows for LaneCenterOffset and LaneCenteringGain (trim mode) or
 LaneCenteringMinClearance (camera mode), and the traffic-jam row: a button cycling
 LaneCenteringJamMode (AUTO -> RIGHT -> LEFT -> OFF; RIGHT/LEFT force the side for the current jam,
 controlsd puts it back to AUTO when the jam ends) with -/+ for LaneCenteringJamClearance (body to
-the line on the shift side, negative = over it). The buttons only write Params -- controlsd picks
+the line on the shift side, negative = over it). While the live probe sees a wheel wobble
+(liveprobe/wobble.py, status in a tmpfs file) an amber WOBBLE tag joins the strip and a row on top of
+the open panel shows it, with TRY / NO for a suggested setting and KEEP / UNDO after the trial; those
+taps go to the probe (which applies them through its whitelist and change log), not to Params.
+The other buttons only write Params -- controlsd picks
 them up on its next params read (PARAMS_UPDATE_PERIOD) -- and the readout comes from the
 published telemetry, so the panel shows what is actually applied.
 
 One Widget covering the whole panel (hit-testing its own sub-rects) so that any touch on it
 reports is_pressed and the road view does not also toggle the sidebar.
 """
+import socket
+import threading
 import time
 
 import pyray as rl
@@ -28,6 +34,8 @@ import pyray as rl
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCenteringStatus as St
 from openpilot.sunnypilot.selfdrive.controls.lib.dynamic_lane_centering import LimitCause as Lc
+from openpilot.sunnypilot.system.liveprobe import wobble as wb
+from openpilot.sunnypilot.system.liveprobe.liveprobe import SOCKET_PATH as PROBE_SOCKET
 from openpilot.selfdrive.ui.onroad.alert_renderer import ALERT_HEIGHTS, ALERT_MARGIN
 from openpilot.selfdrive.ui.sunnypilot.onroad.developer_ui import get_bottom_dev_ui_offset
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -59,6 +67,19 @@ N_KNOBS = 2
 JAM_NAMES = {0: "OFF", 1: "AUTO", 2: "RIGHT", 3: "LEFT"}
 JAM_NEXT = {1: 2, 2: 3, 3: 0, 0: 1}
 JAM_BTN_W = 220
+WOBBLE_BTN_W = 122
+
+
+def _probe_request(req: str) -> None:
+  """Fire-and-forget request to the live probe (runs in a thread: never blocks the render loop)."""
+  try:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+      s.settimeout(1.0)
+      s.connect(PROBE_SOCKET)
+      s.sendall(req.encode())
+      s.recv(1024)
+  except OSError:
+    pass
 
 BG = rl.Color(0, 0, 0, 180)
 BTN_BG = rl.Color(255, 255, 255, 40)
@@ -147,6 +168,7 @@ class LaneCenteringPanel(Widget):
     self._delay: float | None = None
     self._last_refresh = 0.0
     self._hit: dict[str, rl.Rectangle] = {}
+    self._wobble: dict | None = None
 
   def _refresh_params(self) -> None:
     now = time.monotonic()
@@ -170,6 +192,7 @@ class LaneCenteringPanel(Widget):
       self._jam_mode = 1
     if self._jam_mode not in JAM_NAMES:
       self._jam_mode = 1
+    self._wobble = wb.read_status()
     try:
       self._delay = float(self._params.get("LagdToggleDelay", return_default=True))
     except (TypeError, ValueError):
@@ -211,18 +234,31 @@ class LaneCenteringPanel(Widget):
     st = ui_state.sm["lateralTuneStateSP"]
     return "  ".join(t for t, on in (("WALL L", st.laneCentreWallLeft), ("WALL R", st.laneCentreWallRight)) if on)
 
+  def _wobble_tag(self) -> str:
+    s = self._wobble
+    if not s:
+      return ""
+    if s.get("trial") is not None:
+      return "WOBBLE TRIAL" if s["trial"].get("after") is None else "WOBBLE KEEP?"
+    if s.get("suggest") is not None:
+      return "WOBBLE TRY?"
+    return "WOBBLE" if s.get("active") else ""
+
+  def _tags(self) -> str:
+    return "  ".join(t for t in (self._wall_tag(), self._wobble_tag()) if t)
+
   def layout_rect(self, hud_rect: rl.Rectangle) -> rl.Rectangle:
     right = hud_rect.x + hud_rect.width - HUD_BORDER_SIZE
     bottom = self._bottom(hud_rect)
     if not self._expanded:
       _, text, _ = self._status()
       strip_w = measure_text_cached(self._font_bold, text, STRIP_FONT).x + 2 * PAD
-      tag = self._wall_tag()
+      tag = self._tags()
       if tag:
         strip_w += measure_text_cached(self._font_bold, tag, STRIP_FONT).x + PAD
       w = PILL_W + STRIP_GAP + strip_w
       return rl.Rectangle(right - w, bottom - PILL_H, w, PILL_H)
-    height = PAD + (N_KNOBS + 4) * ROW_H + PILL_H
+    height = PAD + (N_KNOBS + 4 + (1 if wb.describe(self._wobble)[0] else 0)) * ROW_H + PILL_H
     return rl.Rectangle(right - PANEL_W, bottom - height, PANEL_W, height)
 
   def _handle_mouse_release(self, pos) -> None:
@@ -234,6 +270,9 @@ class LaneCenteringPanel(Widget):
   def _on_tap(self, name: str) -> None:
     if name == "pill":
       self._expanded = not self._expanded
+      return
+    if name.startswith("wobble "):
+      threading.Thread(target=_probe_request, args=(name,), daemon=True).start()
       return
     # Params.put is asynchronous in this tree: keep the new value locally and hold off the
     # periodic re-read, or it reads the old value back before the write has landed.
@@ -286,7 +325,7 @@ class LaneCenteringPanel(Widget):
       sz = measure_text_cached(self._font_bold, text, STRIP_FONT)
       ty = strip.y + (PILL_H - sz.y) / 2
       rl.draw_text_ex(self._font_bold, text, rl.Vector2(strip.x + PAD, ty), STRIP_FONT, 0, color)
-      tag = self._wall_tag()
+      tag = self._tags()
       if tag:
         rl.draw_text_ex(self._font_bold, tag, rl.Vector2(strip.x + 2 * PAD + sz.x, ty), STRIP_FONT, 0, AMBER)
       self._button("pill", pill, "LC", ON_BG if self._enabled else OFF_BG, 60)
@@ -352,6 +391,9 @@ class LaneCenteringPanel(Widget):
 
   def _render_knobs(self, rect: rl.Rectangle, x0: float) -> None:
     y = rect.y + PAD
+    if wb.describe(self._wobble)[0]:
+      self._render_wobble(rect, x0, y)
+      y += ROW_H
     for key, label, _, _, _, fmt in self._knobs:
       self._text(label, x0, y + (BTN_H - 44) / 2, 44)
       minus = rl.Rectangle(rect.x + rect.width - PAD - 2 * BTN_W - 170, y, BTN_W, BTN_H)
@@ -380,3 +422,26 @@ class LaneCenteringPanel(Widget):
     sz = measure_text_cached(self._font_bold, val, 36)
     mid = minus.x + w + (plus.x - minus.x - w - sz.x) / 2
     rl.draw_text_ex(self._font_bold, val, rl.Vector2(mid, y + (BTN_H - sz.y) / 2), 36, 0, WHITE)
+
+  def _render_wobble(self, rect: rl.Rectangle, x0: float, y: float) -> None:
+    """Wobble row on top: what the probe sees, and the buttons for a suggestion or a finished trial."""
+    s = self._wobble or {}
+    head, detail = wb.describe(s)
+    buttons: tuple[tuple[str, str, rl.Color], ...] = ()
+    tr = s.get("trial")
+    if s.get("suggest") is not None:
+      buttons = (("wobble try", "TRY", ON_BG), ("wobble no", "NO", OFF_BG))
+    elif tr is not None:
+      buttons = (("wobble keep", "KEEP", ON_BG), ("wobble undo", "UNDO", OFF_BG)) if tr.get("after") is not None else \
+                (("wobble undo", "UNDO", OFF_BG),)
+    right = rect.x + rect.width - PAD
+    for name, label, bg in reversed(buttons):
+      r = rl.Rectangle(right - WOBBLE_BTN_W, y, WOBBLE_BTN_W, BTN_H)
+      self._button(name, r, label, bg, 36)
+      right -= WOBBLE_BTN_W + 12
+    room = right - x0 - 8
+    for text, size0, color, dy in ((head, 34, AMBER, 6), (detail, 30, GREY, 56)):
+      size = size0
+      while size > 22 and measure_text_cached(self._font_bold, text, size).x > room:
+        size -= 2
+      rl.draw_text_ex(self._font_bold, text, rl.Vector2(x0, y + dy), size, 0, color)

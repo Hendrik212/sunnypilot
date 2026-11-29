@@ -6,6 +6,7 @@
   python -m openpilot.sunnypilot.system.liveprobe.query steer [seconds=60] [window=20]
   python -m openpilot.sunnypilot.system.liveprobe.query bookmarks [context_seconds=0]
   python -m openpilot.sunnypilot.system.liveprobe.query get KEY | set KEY VALUE | undo | whitelist
+  python -m openpilot.sunnypilot.system.liveprobe.query wobble [try|no|keep|undo]   (wobble.py)
 
 Param writes go only to WHITELIST keys inside their range, each logged with the old value to
 CHANGE_LOG; undo restores the last change that was not undone yet.
@@ -119,6 +120,21 @@ def fetch_steer(seconds: float, path: str = SOCKET_PATH) -> dict:
     data += chunk
   s.close()
   return json.loads(data)
+
+
+def request(req: str, path: str = SOCKET_PATH, timeout: float = 2.0) -> str:
+  """One raw request to the probe (the wobble actions answer in plain text)."""
+  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+    s.settimeout(timeout)
+    s.connect(path)
+    s.sendall(req.encode())
+    chunks = []
+    while True:
+      b = s.recv(65536)
+      if not b:
+        break
+      chunks.append(b)
+  return b"".join(chunks).decode()
 
 
 def fetch_bookmarks(path: str = SOCKET_PATH) -> dict:
@@ -339,7 +355,7 @@ def _typed(params: Params, key: str, value: float):
   return int(round(value)) if isinstance(old, int) and not isinstance(old, bool) else float(value), old
 
 
-def set_param(params: Params, key: str, value: str, log_path: str = CHANGE_LOG) -> str:
+def set_param(params: Params, key: str, value: str, log_path: str = CHANGE_LOG, source: str = "") -> str:
   if key not in WHITELIST:
     return f"refused: {key} is not on the whitelist ({', '.join(WHITELIST)})"
   lo, hi = WHITELIST[key]
@@ -353,7 +369,10 @@ def set_param(params: Params, key: str, value: str, log_path: str = CHANGE_LOG) 
   params.put(key, new)
   os.makedirs(os.path.dirname(log_path), exist_ok=True)
   with open(log_path, "a") as f:
-    f.write(json.dumps({"utc": datetime.now(UTC).timestamp(), "key": key, "old": old, "new": new}) + "\n")
+    entry = {"utc": datetime.now(UTC).timestamp(), "key": key, "old": old, "new": new}
+    if source:
+      entry["src"] = source  # e.g. "wobble": accepted from the panel / voice suggestion
+    f.write(json.dumps(entry) + "\n")
   return f"{key}: {old} -> {new}"
 
 
@@ -401,6 +420,17 @@ def main(argv: list[str]) -> str:
     return bookmarks(fetch_bookmarks(), fetch(180.0) if ctx > 0 else None, ctx)
   if cmd == "steer":
     return steer(fetch_steer(float(argv[1]) if len(argv) > 1 else 60.0), float(argv[2]) if len(argv) > 2 else 20.0)
+  if cmd == "wobble":
+    from openpilot.sunnypilot.system.liveprobe.wobble import describe, read_status
+    if len(argv) > 1:
+      return request("wobble " + argv[1])
+    s = read_status()
+    if s is None:
+      return "no wobble status (probe not running or not onroad)"
+    head, detail = describe(s)
+    amp = "--" if s.get("amp") is None else f"{s['amp']:.2f} deg"
+    return (f"{head or 'no wobble'}" + (f" ({detail})" if detail else "") + f" | now {amp} at {s.get('kph') or '--'} km/h"
+            + (f" | last action: {s['msg']}" if s.get("msg") else ""))
   params = Params()
   if cmd == "get" and len(argv) == 2:
     return f"{argv[1]}: {params.get(argv[1], return_default=True)}"
