@@ -61,7 +61,9 @@ def test_episode_needs_the_hold_and_ends_with_hysteresis(tmp_path):
   t, s = _run(w, 0.0, wb.ON_HOLD_S - wb.STEP_S, amp_deg=0.4)
   assert not s["active"]
   t, s = _run(w, t, 2 * wb.STEP_S, amp_deg=0.4)
-  assert s["active"] and s["kind"] == "steer"
+  assert s["active"] and s["kind"] == "lane"  # undecided until KIND_NEED windows agree
+  t, s = _run(w, t, wb.KIND_N * wb.STEP_S, amp_deg=0.4)
+  assert s["kind"] == "steer"
   t, s = _run(w, t, wb.OFF_HOLD_S - wb.STEP_S, amp_deg=0.22)  # between OFF and ON: stays
   assert s["active"]
   t, s = _run(w, t, wb.OFF_HOLD_S + wb.STEP_S, amp_deg=0.1)
@@ -89,7 +91,7 @@ def test_no_suggestion_below_highway_speed_or_for_the_lane_loop(tmp_path):
 def test_try_measure_keep_flow(tmp_path):
   p = FakeParams()
   w = _watch(tmp_path, p)
-  t, s = _run(w, 0.0, 16.0, amp_deg=0.4)
+  t, s = _run(w, 0.0, 24.0, amp_deg=0.4)
   assert s["suggest"]["key"] == "LatHighwayFrictionScale" and s["suggest"]["new"] == 1.0
   assert "try friction 0.5 -> 1.0?" in wb.describe(s)[1]
   w.action(t, "try")
@@ -109,7 +111,7 @@ def test_try_measure_keep_flow(tmp_path):
 def test_undo_restores_and_moves_to_the_next_step(tmp_path):
   p = FakeParams()
   w = _watch(tmp_path, p)
-  t, _ = _run(w, 0.0, 16.0, amp_deg=0.4)
+  t, _ = _run(w, 0.0, 24.0, amp_deg=0.4)
   w.action(t, "try")
   w.action(t + 2, "undo")
   assert p.v["LatHighwayFrictionScale"] == 0.5
@@ -120,7 +122,7 @@ def test_undo_restores_and_moves_to_the_next_step(tmp_path):
 def test_decline_skips_the_step_and_nothing_left(tmp_path):
   p = FakeParams(LatHighwayKpScale=1.0)
   w = _watch(tmp_path, p)
-  t, _ = _run(w, 0.0, 16.0, amp_deg=0.4)
+  t, _ = _run(w, 0.0, 24.0, amp_deg=0.4)
   w.action(t, "no")
   _, s = _run(w, t + wb.COOLDOWN_S, 10.0, amp_deg=0.4)
   assert s["suggest"] is None  # friction declined, Kp already above 0.7
@@ -129,7 +131,7 @@ def test_decline_skips_the_step_and_nothing_left(tmp_path):
 
 def test_status_file_and_staleness(tmp_path):
   w = _watch(tmp_path)
-  _run(w, 0.0, 16.0, amp_deg=0.4)
+  _run(w, 0.0, 24.0, amp_deg=0.4)
   s = wb.read_status(str(tmp_path / "s.json"))
   assert s is not None and s["active"]
   assert wb.read_status(str(tmp_path / "s.json"), now=s["mono"] + wb.STALE_S + 1) is None
@@ -151,3 +153,31 @@ def test_route_log_gets_events_and_ticks(tmp_path):
   assert kinds[0] == "start" and kinds.count("tick") >= 2 and "suggest" in kinds and kinds[-1] == "try"
   start = next(kw for _, kw in lines if kw["wobble_event"] == "start")
   assert start["kind"] == "steer" and start["amp"] > 0.26 and start["kph"] == 80 and start["ratio"] < 1.0
+
+
+def test_one_steer_window_in_a_lane_episode_suggests_nothing(tmp_path):
+  w = _watch(tmp_path)
+  t, s = _run(w, 0.0, 30.0, amp_deg=0.4, plan_gain=1.5)
+  assert s["active"] and s["kind"] == "lane"
+  t, s = _run(w, t, wb.STEP_S, amp_deg=0.4, plan_gain=0.8)  # one window reads "steer"
+  assert s["kind"] == "lane" and s["suggest"] is None
+
+
+def test_suggestion_withdrawn_when_the_episode_turns_lane(tmp_path):
+  lines = []
+  w = _watch(tmp_path, log=lambda name, **kw: lines.append(kw.get("wobble_event")))
+  t, s = _run(w, 0.0, 30.0, amp_deg=0.4)
+  assert s["suggest"] is not None
+  t, s = _run(w, t, 3 * wb.STEP_S, amp_deg=0.4, plan_gain=1.5)
+  assert s["active"] and s["kind"] == "lane" and s["suggest"] is None
+  assert "withdraw" in lines
+
+
+def test_dilate_with_a_kernel_longer_than_the_window():
+  m = np.zeros(300, bool)
+  m[150] = True
+  out = wb._dilate(m, 500)
+  assert out.shape == m.shape and out.all()
+  m2 = np.zeros(1000, bool)
+  m2[10] = True
+  assert wb._dilate(m2, 5)[5:16].all() and not wb._dilate(m2, 5)[16]

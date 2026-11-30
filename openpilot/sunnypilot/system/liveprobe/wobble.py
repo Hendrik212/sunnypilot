@@ -44,6 +44,7 @@ ON_HOLD_S, OFF_HOLD_S = 10.0, 20.0
 # calm windows 1.4-1.6 (the car follows ~2/3 of the plan's swing, 0.4-0.5 s late), wobble windows on
 # the highway / country 1.03-1.18 (lane loop), 2a9 country straights 0.94 (the car swings more than asked).
 PLAN_RATIO = 1.0
+KIND_N, KIND_NEED = 5, 4  # episode kind: the newest KIND_N windows, KIND_NEED of them must agree for "steer"
 STRAIGHT_LA = 0.3  # m/s^2, |desired lat accel| over the last second
 HANDS_TQ = 40.0  # driver torque, 1 s mean
 PRESS_CLEAR_S = 5.0
@@ -77,7 +78,8 @@ def _dilate(m: np.ndarray, n: int) -> np.ndarray:
   """True where m was True within n samples before or after."""
   if n <= 0 or not m.any():
     return m.copy()
-  return np.convolve(m.astype(float), np.ones(2 * n + 1), "same") > 0
+  # "full" then the centred slice: "same" returns the kernel's length when the kernel is longer than m
+  return np.convolve(m.astype(float), np.ones(2 * n + 1), "full")[n:n + len(m)] > 0
 
 
 def _mean(x: np.ndarray, n: int) -> np.ndarray:
@@ -124,6 +126,7 @@ class WobbleWatch:
     self.lock = threading.Lock()
     self.active = False
     self.kind = ""
+    self.kinds: list[str] = []  # window kinds of the running episode, newest last
     self.amp: float | None = None
     self.kph: float | None = None
     self.above_since: float | None = None
@@ -184,15 +187,18 @@ class WobbleWatch:
         else:
           self.above_since = self.below_since = None
         if not self.active and self.above_since is not None and t - self.above_since >= ON_HOLD_S:
-          self.active, self.kind, self.episode_amps = True, m["kind"], []
-          self._event(t, "start", kind=self.kind, amp=round(self.amp, 3), kph=round(self.kph, 0), ratio=round(self.ratio, 2))
+          self.active, self.episode_amps, self.kinds = True, [], [m["kind"]]
+          self.kind = self._episode_kind()
+          self._event(t, "start", kind=m["kind"], amp=round(self.amp, 3), kph=round(self.kph, 0), ratio=round(self.ratio, 2))
           self.last_tick = t
         elif self.active and self.below_since is not None and t - self.below_since >= OFF_HOLD_S:
           self.active = False
           self._event(t, "end", kind=self.kind, peak=round(max(self.episode_amps, default=0.0), 3))
           self.suggestion = None
         if self.active:
-          self.kind = m["kind"]
+          if self.episode_amps:  # the start window is already in kinds
+            self.kinds = (self.kinds + [m["kind"]])[-KIND_N:]
+          self.kind = self._episode_kind()
           self.episode_amps.append(self.amp)
           if t - self.last_tick >= TICK_S:
             self.last_tick = t
@@ -207,12 +213,20 @@ class WobbleWatch:
     self._write(status)
     return status
 
+  def _episode_kind(self) -> str:
+    """One window flipping to "steer" must not decide the fix: "steer" needs KIND_NEED of the newest KIND_N windows."""
+    return "steer" if len(self.kinds) >= KIND_NEED and self.kinds[-KIND_N:].count("steer") >= KIND_NEED else "lane"
+
   def _suggest(self, t: float) -> None:
     if self.trial is not None or t < self.cooldown_until:
       self.suggestion = None
       return
+    if self.suggestion is not None and self.active and self.kind != "steer":
+      self._event(t, "withdraw", key=self.suggestion["key"], reason="lane")
+      self.suggestion = None
+      return
     if not (self.active and self.kind == "steer" and self.kph is not None and self.kph >= SUGGEST_V * 3.6):
-      return  # keep a pending suggestion while the wobble lasts; drop it when it ends (update)
+      return  # keep a pending suggestion while the steer wobble lasts (or below speed); drop it when it ends (update)
     if self.suggestion is not None:
       return
     for key, value, label in LADDER:
