@@ -20,7 +20,10 @@ on 2026-08-24 (see "Post-mortem" below).
    was conflict-free.
 5. **On this Linux box, build and boot until UI.** `./scripts/verify_host_boot.sh`
    A cereal/schema/import crash dies here in the first seconds — the same class of bug
-   as the static comma logo on device. Offroad only; it does not replace an engaged drive.
+   as the static comma logo on device. It then replays a real rlog from `~/rlog_data`
+   through the onroad UI with the car's toggles on (`scripts/verify_host_onroad.py`): the
+   Dec 1 2026 merge shipped a UI that segfaulted on its first onroad frame, which the
+   offroad boot never drew. It does not replace an engaged drive.
    Do this before pushing anything the device will pull.
 
 ## Route/log analysis stack
