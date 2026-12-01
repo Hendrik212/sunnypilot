@@ -171,7 +171,7 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     if self._visible > 1e-2:
       self.blendful.draw(self._rect)
 
-    if ui_state.radar_tracks and sm.valid['radarTracks'] and sm.recv_frame['radarTracks'] >= ui_state.started_frame:
+    if ui_state.radar_tracks and sm.valid['radarTracks'] and ui_state.received_since_started('radarTracks'):
       self.radar_tracks.draw_radar_tracks(sm['radarTracks'], self._map_to_screen, self._path_offset_z, track_size=3)
 
     if render_lead_indicator:

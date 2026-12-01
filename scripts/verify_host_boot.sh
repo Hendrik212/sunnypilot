@@ -25,9 +25,31 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
 fi
 
 echo "==> boot manager until UI"
-if [[ -z "${DISPLAY:-}" ]]; then
-  exec xvfb-run -a -s "-screen 0 1920x1080x24" \
-    uv run --extra tools python "$ROOT/scripts/verify_host_boot.py"
-else
-  exec uv run --extra tools python "$ROOT/scripts/verify_host_boot.py"
-fi
+run_gui() {
+  if [[ -z "${DISPLAY:-}" ]]; then
+    xvfb-run -a -s "-screen 0 1920x1080x24" uv run --extra tools python "$@"
+  else
+    uv run --extra tools python "$@"
+  fi
+}
+
+run_gui "$ROOT/scripts/verify_host_boot.py"
+
+# Offroad boot never draws the onroad screen: replay a real drive through it (Dec 1 2026 segfault).
+# xvfb + software GL sometimes segfaults inside init_window itself, so retry only when the window never came up.
+echo "==> onroad UI replay"
+for attempt in 1 2 3 4 5; do
+  log="$(mktemp)"
+  set +e
+  run_gui "$ROOT/scripts/verify_host_onroad.py" 2>&1 | tee "$log" | grep -E "^==>|Traceback|Error|Fatal"
+  rc=${PIPESTATUS[0]}
+  set -e
+  if [[ $rc -eq 0 ]]; then rm -f "$log"; exit 0; fi
+  if grep -q "^==> window up" "$log"; then
+    echo "verify_host_onroad failed (rc=$rc), full output: $log" >&2
+    exit "$rc"
+  fi
+  rm -f "$log"
+  echo "    window setup crashed (rc=$rc, xvfb), retry $attempt"
+done
+exit 1

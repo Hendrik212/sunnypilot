@@ -137,7 +137,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     self._draw_path()
     self.blendful.draw(self._rect)
 
-    if ui_state.radar_tracks and sm.valid['radarTracks'] and sm.recv_frame['radarTracks'] >= ui_state.started_frame:
+    if ui_state.radar_tracks and sm.valid['radarTracks'] and ui_state.received_since_started('radarTracks'):
       self.radar_tracks.draw_radar_tracks(sm['radarTracks'], self._map_to_screen, self._path_offset_z)
 
     if render_lead_indicator and radar_state:

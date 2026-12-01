@@ -5,7 +5,7 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
-import pyray as rl
+import raylib_nb as rl
 
 
 class RadarTracks:

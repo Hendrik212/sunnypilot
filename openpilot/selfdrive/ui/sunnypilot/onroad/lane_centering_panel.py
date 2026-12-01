@@ -29,7 +29,7 @@ import socket
 import threading
 import time
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_centering import LaneCenteringStatus as St
@@ -225,7 +225,7 @@ class LaneCenteringPanel(Widget):
     bottom = screen_bottom - HUD_BORDER_SIZE - get_bottom_dev_ui_offset()
     sm = ui_state.sm
     size = sm['selfdriveState'].alertSize.raw
-    if size in ALERT_HEIGHTS and sm.recv_frame['selfdriveState'] >= ui_state.started_frame:
+    if size in ALERT_HEIGHTS and ui_state.received_since_started('selfdriveState'):
       v_adj = 40 if ui_state.developer_ui in (2, 3) else 0  # alert_renderer.py: right dev column
       bottom = min(bottom, screen_bottom - ALERT_HEIGHTS[size] + ALERT_MARGIN - v_adj - ALERT_GAP)
     return bottom
@@ -305,10 +305,10 @@ class LaneCenteringPanel(Widget):
     cy, h, w = pill.y + pill.height / 2, 26, 22
     if left:
       tip = pill.x + 18
-      rl.draw_triangle(rl.Vector2(tip, cy), rl.Vector2(tip + w, cy + h), rl.Vector2(tip + w, cy - h), WHITE)
+      rl.draw_triangle_fan([rl.Vector2(tip, cy), rl.Vector2(tip + w, cy + h), rl.Vector2(tip + w, cy - h)], 3, WHITE)
     else:
       tip = pill.x + pill.width - 18
-      rl.draw_triangle(rl.Vector2(tip, cy), rl.Vector2(tip - w, cy - h), rl.Vector2(tip - w, cy + h), WHITE)
+      rl.draw_triangle_fan([rl.Vector2(tip, cy), rl.Vector2(tip - w, cy - h), rl.Vector2(tip - w, cy + h)], 3, WHITE)
 
   def _text(self, text: str, x: float, y: float, size: int = 44, color: rl.Color = WHITE) -> None:
     rl.draw_text_ex(self._font, text, rl.Vector2(x, y), size, 0, color)
