@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, is_starpilot_lat_tune, has_increased_lat_limits
 from opendbc.sunnypilot.car.hyundai.lateral_limits import set_live_limits
+from opendbc.sunnypilot.car.hyundai.radar_feed import set_radar_feed
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
@@ -348,6 +349,7 @@ class Car:
                         self.params.get("SteerDeltaDownLow", return_default=True),
                         self.params.get("SteerDriverAllowanceLow", return_default=True),
                         self.params.get("SteerDeltaUpLow", return_default=True))
+        set_radar_feed(self.params.get_bool("RadarFeedTest"))  # TEST: radar-feed-test branch
       i += 1
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
