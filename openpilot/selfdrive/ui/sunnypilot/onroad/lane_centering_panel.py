@@ -160,7 +160,7 @@ class LaneCenteringPanel(Widget):
     self._font_bold = gui_app.font(FontWeight.BOLD)
     self._expanded = False
     self._show = False
-    self._enabled = False
+    self._lc_on = False
     self._camera_mode = True
     self._values = {k[0]: k[3] for k in ALL_KNOBS}
     self._values[JAM_KNOB[0]] = -0.10
@@ -176,7 +176,7 @@ class LaneCenteringPanel(Widget):
       return
     self._last_refresh = now
     self._show = self._params.get_bool("LaneCenteringOnroadPanel")
-    self._enabled = self._params.get_bool("LaneCentering")
+    self._lc_on = self._params.get_bool("LaneCentering")
     try:
       self._camera_mode = int(self._params.get("LaneCenteringOffsetMode", return_default=True)) == 1
     except (TypeError, ValueError):
@@ -211,7 +211,7 @@ class LaneCenteringPanel(Widget):
   def _status(self) -> tuple[St, str, rl.Color]:
     st = ui_state.sm["lateralTuneStateSP"]
     status = St(st.laneCentreStatus) if st.laneCentreStatus in St._value2member_map_ else St.OFF
-    if not self._enabled:
+    if not self._lc_on:
       status = St.OFF
     text, color = describe(status, st.laneCentreLimitCause, st.laneCentreOffset,
                            (st.laneCentreWallLeft, st.laneCentreWallRight))
@@ -280,8 +280,8 @@ class LaneCenteringPanel(Widget):
     # periodic re-read, or it reads the old value back before the write has landed.
     self._last_refresh = time.monotonic()
     if name == "toggle":
-      self._enabled = not self._enabled
-      self._params.put_bool("LaneCentering", self._enabled)
+      self._lc_on = not self._lc_on
+      self._params.put_bool("LaneCentering", self._lc_on)
       return
     if name == "jam":
       self._jam_mode = JAM_NEXT[self._jam_mode]
@@ -330,7 +330,7 @@ class LaneCenteringPanel(Widget):
       tag = self._tags()
       if tag:
         rl.draw_text_ex(self._font_bold, tag, rl.Vector2(strip.x + 2 * PAD + sz.x, ty), STRIP_FONT, 0, AMBER)
-      self._button("pill", pill, "LC", ON_BG if self._enabled else OFF_BG, 60)
+      self._button("pill", pill, "LC", ON_BG if self._lc_on else OFF_BG, 60)
       self._hit["pill"] = rect  # the strip opens the panel too
       if status in ARROW_LEFT + ARROW_RIGHT:
         self._arrow(pill, status in ARROW_LEFT)
@@ -338,7 +338,7 @@ class LaneCenteringPanel(Widget):
 
     # bottom up: header row with the pill, status, on/off + lane, clearance info, knobs
     rl.draw_rectangle_rounded(rect, 0.12, 10, BG)
-    self._button("pill", pill, "LC", ON_BG if self._enabled else OFF_BG, 60)
+    self._button("pill", pill, "LC", ON_BG if self._lc_on else OFF_BG, 60)
     if status in ARROW_LEFT + ARROW_RIGHT:
       self._arrow(pill, status in ARROW_LEFT)
 
@@ -357,7 +357,7 @@ class LaneCenteringPanel(Widget):
 
     y_toggle = pill.y - 2 * ROW_H + 10
     toggle = rl.Rectangle(x0, y_toggle, 200, BTN_H)
-    self._button("toggle", toggle, "ON" if self._enabled else "OFF", ON_BG if self._enabled else OFF_BG)
+    self._button("toggle", toggle, "ON" if self._lc_on else "OFF", ON_BG if self._lc_on else OFF_BG)
     pos = POSITION_NAMES.get(int(st.laneCentrePosition), "--")
     self._text(f"lane {pos}", x0 + 230, y_toggle + 2, 42)
     self._text(f"offset {st.laneCentreOffset * 100:+.0f} cm", x0 + 230, y_toggle + 50, 42, GREY)
