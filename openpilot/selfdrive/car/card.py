@@ -25,6 +25,8 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, is_starpilot_lat_tune, has_increased_lat_limits
 from opendbc.sunnypilot.car.hyundai.lateral_limits import set_live_limits
 from opendbc.sunnypilot.car.hyundai.radar_feed import set_radar_feed
+from opendbc.car.hyundai.interface import ioniq6_adas_early_off_car
+from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
@@ -66,6 +68,48 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
 
 
 
+ADAS_EARLY_OFF_FLAG = "/data/adas_early_off"
+
+
+def ioniq6_fast_start(CP) -> bool:
+  """Ioniq 6 op long on the LKA steering path: the brake ECU latches an SCC fault unless openpilot's SCC frames arrive
+  within ~3-4 s of ignition (route 2cf), so card starts the CarInterface and its standby frames without waiting for
+  selfdrived/controlsd, and pandad switches the ADAS DRV off at the start button (AdasEarlyOff in pandad.cc)."""
+  return bool(CP.openpilotLongitudinalControl and ioniq6_adas_early_off_car(CP))
+
+
+def update_adas_early_off_flag(CP, path: str = ADAS_EARLY_OFF_FLAG) -> None:
+  """Arms pandad's AdasEarlyOff for the next ignition. Any other start (stock long, other car) disarms it, so a stale
+  flag can never mute the ECU on a drive where openpilot does not take over."""
+  want = ioniq6_fast_start(CP)
+  try:
+    if want and not os.path.exists(path):
+      with open(path, "w"):
+        pass
+      cloudlog.warning("adas early off armed")
+    elif not want and os.path.exists(path):
+      os.remove(path)
+      cloudlog.warning("adas early off disarmed")
+  except OSError:
+    cloudlog.exception("adas early off flag")
+
+
+def startup_cached_params(params) -> bytes | None:
+  """CarParamsCache (this manager run), else the persistent copy of an Ioniq 6. That car never answers the VIN query,
+  so without a cache every start spends ~3.4 s on VIN + FW queries; after a comma reboot CarParamsCache is empty."""
+  raw = params.get("CarParamsCache")
+  if raw is not None:
+    return raw
+  raw = params.get("CarParamsPersistent")
+  if raw is None:
+    return None
+  try:
+    with car.CarParams.from_bytes(raw) as cp:
+      return raw if cp.carFingerprint == HYUNDAI_CAR.HYUNDAI_IONIQ_6 else None
+  except Exception:
+    return None
+
+
 class Car:
   CI: CarInterfaceBase
   RI: RadarInterfaceBase
@@ -105,7 +149,7 @@ class Car:
       alpha_long_allowed = self.params.get_bool("AlphaLongitudinalEnabled")
 
       cached_params = None
-      cached_params_raw = self.params.get("CarParamsCache")
+      cached_params_raw = startup_cached_params(self.params)
       if cached_params_raw is not None:
         with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
           cached_params = _cached_params
@@ -188,6 +232,13 @@ class Car:
 
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
+
+    self.ci_ready = False
+    self.fast_start = not REPLAY and not self.CP.passive and ioniq6_fast_start(self.CP)
+    CC_standby = car.CarControl.new_message()
+    CC_standby.hudControl.leadDistanceBars = 2
+    self.CC_standby = CC_standby.as_reader()  # CarController wants a reader, like sm['carControl']
+    self.CC_SP_standby = custom.CarControlSP.new_message().as_reader()
 
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -274,15 +325,10 @@ class Car:
   def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):
     """control update loop, driven by carControl"""
 
-    if not self.initialized_prev:
+    if not self.initialized_prev and not self.ci_ready:
       # Initialize CarInterface, once controls are ready
       # TODO: this can make us miss at least a few cycles when doing an ECU knockout
-      self.CI.init(self.CP, self.CP_SP, *self.can_callbacks)
-      # Ioniq 6 op long: the ADAS DRV is off while the car is pre-ready, so the driver may start it now
-      if getattr(self.CI, "adas_drv_off", False):
-        self.params.put_bool("AdasOffReady", True)
-      # signal pandad to switch to car safety mode
-      self.params.put_bool("ControlsReady", True)
+      self.init_car_interface()
 
     if self.sm.all_alive(['carControl']):
       # send car controls over can
@@ -291,6 +337,30 @@ class Car:
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
+
+  def init_car_interface(self):
+    self.CI.init(self.CP, self.CP_SP, *self.can_callbacks)
+    if not REPLAY:
+      update_adas_early_off_flag(self.CP)
+    # Ioniq 6 op long: the ADAS DRV is off while the car is pre-ready, so the driver may start it now
+    if getattr(self.CI, "adas_drv_off", False):
+      self.params.put_bool("AdasOffReady", True)
+    # signal pandad to switch to car safety mode
+    self.params.put_bool("ControlsReady", True)
+    self.ci_ready = True
+
+  def standby_update(self, CS: car.CarState):
+    """Ioniq 6 fast start: CarInterface up and openpilot's not-engaged frames (standby SCC, zero LKAS torque) out
+    before selfdrived has initialized; they pass the panda safety mode like any other frame."""
+    if not self.ci_ready:
+      self.init_car_interface()
+      cloudlog.warning("fast start: CarInterface initialized before selfdrived")
+    alive = self.sm.all_alive(['carControl'])
+    CC = self.sm['carControl'] if alive else self.CC_standby
+    CC_SP = self.sm['carControlSP'] if alive else self.CC_SP_standby
+    now_nanos = int(time.monotonic() * 1e9)
+    self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
+    self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
   def step(self):
     CS, CS_SP, RD = self.state_update()
@@ -301,6 +371,8 @@ class Car:
                    self.sm.seen['onroadEvents'])
     if not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
+    elif self.fast_start:
+      self.standby_update(CS)
 
     self.initialized_prev = initialized
     self.CS_prev = CS

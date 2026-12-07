@@ -221,17 +221,19 @@ private:
   uint64_t end_ns_ = 0;
 };
 
-// Ioniq 6 openpilot long: switch the ADAS DRV (0x730, ECAN = bus 1) off at ignition, before the car is Ready.
-// The ECU refuses communication control (0x28) with NRC 0x22 once the car is Ready, and card's own switch-off comes
-// about 8 s after ignition (routes 2c6-2cb), so a direct brake+start always ended in relayMalfunction.
-// DORMANT, armed only by a hand-made /data/adas_early_off: route 2cf showed it works, but the brake ECU then latches
-// "SCC permanent fault" (TCS ACCEnable 3) ~3 s after Ready because openpilot's SCC frames only start ~8 s after
-// ignition. Kept for a future faster card start. On the
-// ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, then 28 03 01 until 68 03 or a refusal,
-// then tester present (3E 80) every second until card has taken over (ControlsReady + 3 s; its CarController sends
-// the same tester present). If card never comes, the tester present stops after MAX_HOLD and the ECU drops back to
-// the default session after S3 (5 s), i.e. stock ADAS returns. Every step is logged with ms since ignition and the
-// car's power state (0x035 byte 16: 2 pre-ready, 4 Ready) so a start can be judged from /data/log.
+// Ioniq 6 openpilot long, normal start (brake held, straight to Ready). Two limits (routes 2c6-2cf):
+//  - the ADAS DRV (0x730, ECAN = bus 1) refuses communication control (0x28, NRC 0x22) once the car is Ready, and
+//    card only gets to it several seconds after ignition;
+//  - the brake ECU latches "SCC permanent fault" (TCS ACCEnable 3) if no SCC frames arrive within ~3-4 s (2cf: ADAS
+//    DRV quiet at 0.16 s, Ready 1.21 s, fault 4.14 s after ignition).
+// So pandad prepares at ignition and switches off as late as possible, while card starts its frames early (card.py
+// fast start). Armed by /data/adas_early_off, which card writes after an Ioniq 6 op-long start and removes otherwise.
+// Ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, tester present (3E 80, 1 Hz) to keep the
+// session; at the start button (0x035 byte 16 = 3, ~0.5 s before Ready) 28 03 01 until 68 03 or a refusal; then
+// tester present until card has taken over (ControlsReady + 3 s; its CarController sends the same tester present).
+// If card never comes, the tester present stops after MAX_HOLD and the ECU drops back to the default session after
+// S3 (5 s), i.e. stock ADAS returns. Every step is logged with ms since ignition and the power state (2 pre-ready,
+// 3 start button, 4 Ready), so a start can be judged from /data/log.
 class AdasEarlyOff {
 public:
   bool holds_safety() const { return state_ != State::IDLE && state_ != State::DONE; }
@@ -283,10 +285,6 @@ public:
       return;
     }
     // responses arrive in can_recv; the step timers start here, on the same loop iteration
-    if (pending_comm_) {
-      pending_comm_ = false;
-      step_frame_ = frame;
-    }
     if (pending_hold_) {
       pending_hold_ = false;
       step_frame_ = frame;
@@ -311,6 +309,19 @@ public:
           send(panda, {0x03, 0x28, 0x03, 0x01});
         }
         break;
+      case State::ARMED:
+        // Switch off at the start button (power 3, ~0.5 s before Ready), not at ignition: route 2cf showed the brake
+        // ECU latching an SCC fault ~4 s after the ADAS DRV went quiet. 4 = Ready already: try anyway, it logs the NRC.
+        if (power_ == 3 || power_ == 4) {
+          LOGW("adas early off: start button at %.0f ms, power %d", ms(), power_);
+          state_ = State::COMM;
+          comm_tries_ = 0;
+          step_frame_ = frame;
+          send(panda, {0x03, 0x28, 0x03, 0x01});
+          comm_tries_ = 1;
+          break;
+        }
+        [[fallthrough]];
       case State::HOLD:
         if ((frame - step_frame_) % 100 == 0) {
           send(panda, {0x02, 0x3e, 0x80});
@@ -321,7 +332,7 @@ public:
           ready_frame_ = frame;
         }
         if (ready_frame_ != 0 && frame - ready_frame_ >= HANDOVER_FRAMES) {
-          finish("card took over");
+          finish(state_ == State::ARMED ? "card took over before the start button" : "card took over");
         } else if (frame - step_frame_ >= MAX_HOLD_FRAMES) {
           finish("card never took over, letting the ECU time out");
         }
@@ -332,7 +343,7 @@ public:
   }
 
 private:
-  enum class State { IDLE, SESSION, COMM, HOLD, DONE };
+  enum class State { IDLE, SESSION, ARMED, COMM, HOLD, DONE };
   static constexpr const char *FLAG = "/data/adas_early_off";
   static constexpr uint32_t TX_ADDR = 0x730;
   static constexpr uint32_t RX_ADDR = 0x738;
@@ -359,9 +370,8 @@ private:
     const uint8_t sid = d(1);
     if (state_ == State::SESSION && sid == 0x50 && d(2) == 0x03) {
       LOGW("adas early off: session at %.0f ms, power %d", ms(), power_);
-      state_ = State::COMM;
-      comm_tries_ = 0;
-      pending_comm_ = true;
+      state_ = State::ARMED;
+      pending_hold_ = true;  // tester present keeps the session until the start button
     } else if (state_ == State::COMM && sid == 0x68 && d(2) == 0x03) {
       LOGW("adas early off: switched off at %.0f ms, power %d", ms(), power_);
       state_ = State::HOLD;
@@ -385,7 +395,6 @@ private:
   Params params_;
   State state_ = State::IDLE;
   bool tried_ = false;
-  bool pending_comm_ = false;
   bool pending_hold_ = false;
   int power_ = -1;
   int comm_tries_ = 0;
