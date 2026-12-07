@@ -149,4 +149,5 @@ class HudRendererSP(HudRenderer):
     self.lane_centering_panel.render(self.lane_centering_panel.layout_rect(rect))
 
   def user_interacting(self) -> bool:
-    return super().user_interacting() or self.lane_centering_panel.is_pressed
+    # upstream's HudRenderer no longer has user_interacting(): only our panel can be touched
+    return self.lane_centering_panel.is_pressed

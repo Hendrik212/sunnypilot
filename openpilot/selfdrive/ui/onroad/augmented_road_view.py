@@ -104,6 +104,11 @@ class AugmentedRoadView(CameraView, AugmentedRoadViewSP):
     self._draw_border(rect)
 
   def _handle_mouse_press(self, _):
+    # fork: a press on the onroad lane-centring panel must not also toggle the sidebar. Upstream dropped this
+    # guard (f50108b4af); without it the content shifts 300 px between press and release and panel taps miss.
+    hud_busy = getattr(self._hud_renderer, "user_interacting", None)
+    if hud_busy is not None and hud_busy():
+      return
     if self._click_callback is not None:
       self._click_callback()
 
