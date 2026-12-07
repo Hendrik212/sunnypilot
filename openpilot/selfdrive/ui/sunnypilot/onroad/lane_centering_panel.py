@@ -262,8 +262,10 @@ class LaneCenteringPanel(Widget):
     return rl.Rectangle(right - PANEL_W, bottom - height, PANEL_W, height)
 
   def _handle_mouse_release(self, pos) -> None:
+    # pos is a MousePos tuple; raylib_nb only takes its own Vector2 (TypeError on every tap otherwise)
+    point = rl.Vector2(pos.x, pos.y)
     for name, r in self._hit.items():
-      if rl.check_collision_point_rec(pos, r):
+      if rl.check_collision_point_rec(point, r):
         self._on_tap(name)
         return
 
