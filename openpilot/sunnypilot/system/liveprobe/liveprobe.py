@@ -35,6 +35,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.system.liveprobe import wobble as wb
+from openpilot.system.mqttd.battery_temp import BatteryTempTracker
 
 SAMPLE_HZ = 5
 BUFFER_SECONDS = 180
@@ -257,6 +258,10 @@ def main() -> None:
   except (TypeError, ValueError):
     half_width = 0.94
   socks = {s: messaging.sub_sock(s, conflate=True) for s in SERVICES}
+  # battery temperature for the onroad debug bar (mqttd writes it only offroad). Conflated: only the newest 10 ms
+  # CAN batch per loop, a fraction of the full 100 Hz stream; 0x2FA (~10 Hz) still lands within a second or two.
+  can_sock = messaging.sub_sock("can", conflate=True)
+  battery_temp = BatteryTempTracker()
   bm_socks = {s: messaging.sub_sock(s, conflate=False) for s in BOOKMARK_SERVICES}
   probe, end = Probe(), threading.Event()
   probe.wobble = wb.WobbleWatch(params, on_event=lambda t, kind: probe.add_bookmark(t, datetime.now(UTC).timestamp(), kind))
@@ -271,6 +276,11 @@ def main() -> None:
         msg = messaging.recv_one_or_none(sock)
         if msg is not None:
           latest[s] = (msg, t)
+      can_msg = messaging.recv_one_or_none(can_sock)
+      try:
+        battery_temp.update([can_msg] if can_msg is not None else [], t)
+      except Exception:
+        cloudlog.exception("liveprobe battery temp failed")
       marked = []
       for s, sock in bm_socks.items():
         if messaging.drain_sock(sock):
