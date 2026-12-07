@@ -10,6 +10,7 @@ from collections import defaultdict
 
 from openpilot.system.mqttd import mqttd
 from openpilot.system.mqttd.car_cache import CarStatusCache
+from openpilot.system.mqttd.battery_temp import BatteryTempTracker
 from opendbc.car.hyundai import mqtt
 from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
@@ -410,6 +411,7 @@ def status_thread():
   sleeptimer = time.monotonic()
   params = Params()
   car_cache = CarStatusCache(params)
+  battery_temp = BatteryTempTracker()  # min/max/trend for the onroad debug bar
   charge_12v = ChargeFrom12V()
   charge_listen = ChargeListen()
   charge_listen_prev = None
@@ -430,6 +432,7 @@ def status_thread():
     bus = 1
     mqtt.getParsedMessages(can_recv, bus, dat, pm)
     car_cache.update(mqtt, can_recv, cur_time, datetime.datetime.now(datetime.UTC).timestamp())  # wall time: a data timestamp for HA
+    battery_temp.update(can_recv, cur_time)
 
     # sample the 12V line every iteration so the low-pass advances at the real
     # peripheralState rate rather than the 30s publish cadence

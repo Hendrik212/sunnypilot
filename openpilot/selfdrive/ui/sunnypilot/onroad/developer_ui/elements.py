@@ -381,3 +381,33 @@ class AltitudeElement(GpsInfoElement):
 
     value = f"{altitude:.1f}" if gps_accuracy != 0.0 else "-"
     return UiElement(value, "ALT.", self.unit, rl.WHITE)
+
+
+class BatteryTempElement:
+  """Battery module temperature min-max and the trend of their mean per 5 min (written by mqttd from 0x2FA).
+
+  The file is read at most once a second. Returns None while there is no fresh value (car asleep, mqttd down),
+  so the bar simply leaves the element out.
+  """
+  READ_S = 1.0
+
+  def __init__(self):
+    self._data: dict | None = None
+    self._next_read = 0.0
+
+  def update(self, sm, is_metric: bool) -> UiElement | None:
+    import time
+    from openpilot.system.mqttd.battery_temp import read_battery_temp
+    now = time.monotonic()
+    if now >= self._next_read:
+      self._next_read = now + self.READ_S
+      self._data = read_battery_temp()
+    d = self._data
+    if d is None:
+      return None
+    trend = d.get("trend")
+    # amber while the pack warms noticeably (conditioning or fast charging), white otherwise
+    color = rl.Color(255, 188, 0, 255) if trend is not None and trend >= 0.5 else rl.WHITE
+    value = f"{d['min']}-{d['max']}"
+    unit = "°C" + ("" if trend is None else f" {trend:+.1f}/5min")
+    return UiElement(value, "BATT", unit, color)
