@@ -347,6 +347,8 @@ def describe(s: dict | None) -> tuple[str, str]:
     amp = s.get("amp")
     detail = "no live fix < 72 km/h" if kind == "STEER" else "plan swings, no live fix"
     return f"{kind} WOBBLE" + (f" {amp:.2f}" if amp is not None else ""), detail
+  # a status with nothing going on ({"active": false, ...}, the usual case): the panel indexes [0], so never None
+  return "", ""
 
 
 def read_status(path: str = STATUS_PATH, now: float | None = None) -> dict | None:

@@ -181,3 +181,10 @@ def test_dilate_with_a_kernel_longer_than_the_window():
   m2 = np.zeros(1000, bool)
   m2[10] = True
   assert wb._dilate(m2, 5)[5:16].all() and not wb._dilate(m2, 5)[16]
+
+
+def test_describe_idle_status_is_empty_not_none():
+  # what liveprobe writes while nothing is going on; the onroad panel indexes describe(...)[0] (Dec 2026 UI crash)
+  s = {"t": 90.4, "mono": 90.4, "active": False, "kind": "", "amp": None, "kph": None, "msg": "", "suggest": None, "trial": None}
+  assert wb.describe(s) == ("", "")
+  assert wb.describe(None) == ("", "")
