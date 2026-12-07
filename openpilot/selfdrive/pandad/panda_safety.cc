@@ -2,9 +2,9 @@
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
 
-void PandaSafety::configureSafetyMode(bool is_onroad) {
+void PandaSafety::configureSafetyMode(bool is_onroad, bool hold_car_mode) {
   if (is_onroad && !safety_configured_) {
-    updateMultiplexingMode();
+    updateMultiplexingMode(hold_car_mode);
 
     auto car_params = fetchCarParams();
     if (!car_params.empty()) {
@@ -20,11 +20,14 @@ void PandaSafety::configureSafetyMode(bool is_onroad) {
   }
 }
 
-void PandaSafety::updateMultiplexingMode() {
-  // Initialize to ELM327 without OBD multiplexing for initial fingerprinting
+void PandaSafety::updateMultiplexingMode(bool hold_car_mode) {
+  // Initialize to ELM327 without OBD multiplexing for initial fingerprinting. Not while the car mode is held: card
+  // fingerprints from the cache then (receive only), and ELM327 would block the standby frames.
   if (!initialized_) {
     prev_obd_multiplexing_ = false;
-    panda_->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
+    if (!hold_car_mode) {
+      panda_->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
+    }
     initialized_ = true;
   }
 

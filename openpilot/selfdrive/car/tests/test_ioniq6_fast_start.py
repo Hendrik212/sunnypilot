@@ -62,3 +62,63 @@ def test_fast_start_only_ioniq6_op_long():
   base = {"carFingerprint": CAR.HYUNDAI_IONIQ_6, "flags": int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG)}
   assert card.ioniq6_fast_start(SimpleNamespace(openpilotLongitudinalControl=True, **base))
   assert not card.ioniq6_fast_start(SimpleNamespace(openpilotLongitudinalControl=False, **base))
+
+
+def standby_text(CI, n=card.STANDBY_RECORD_FRAMES):
+  CC = car.CarControl.new_message()
+  CC.hudControl.leadDistanceBars = 2
+  CC = CC.as_reader()
+  CC_SP = custom.CarControlSP.new_message().as_reader()
+  frames = []
+  for i in range(n):
+    CI.update([(i * 10_000_000, [])])
+    _, s = CI.apply(CC, convert_carControlSP(CC_SP), i * 10_000_000)
+    frames.append(s)
+  cfg = CI.CP.safetyConfigs[0]
+  safety = (int(cfg.safetyModel.raw), int(cfg.safetyParam), 1024, 2)
+  return card.standby_file_text(safety, frames, 1)
+
+
+def parse(text):
+  lines = [ln.split() for ln in text.splitlines()]
+  assert lines[0][0] == "safety"
+  txs = {int(ln[2]): (int(ln[1]), int(ln[3]), bytes.fromhex(ln[4])) for ln in lines[1:]}
+  assert all(ln[0] == "tx" for ln in lines[1:])
+  return [int(x) for x in lines[0][1:]], txs
+
+
+def test_standby_file_from_card_frames():
+  from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+  safety, txs = parse(standby_text(ioniq6_ci()))
+  assert safety[0] == int(car.CarParams.SafetyModel.hyundaiCanfd) and safety[2:] == [1024, 2]
+  assert txs[0x1A0][:2] == (1, 2)      # SCC 50 Hz on the ECAN
+  assert txs[0x1DA][1] == 100          # ADRV_0x1da 1 Hz
+  assert txs[0x200][1] == 5 and txs[0x345][1] == 20
+  assert not any(a >= 0x700 for a in txs)  # tester present stays with pandad's UDS logic
+  assert all(bus == 1 for bus, _, _ in txs.values())
+  for addr, (_, _, dat) in txs.items():  # pandad recomputes the same CRC-16 in bytes 0-1 (adas_standby.h)
+    assert hkg_can_fd_checksum(addr, None, bytearray(dat)) == dat[0] | dat[1] << 8, hex(addr)
+
+
+def test_standby_frames_pass_panda_safety():
+  """pandad sets the car mode from the file and sends these before card: the panda must not drop them."""
+  from opendbc.safety.tests.libsafety import libsafety_py
+  CI = ioniq6_ci()
+  safety, txs = parse(standby_text(CI))
+  lib = libsafety_py.libsafety
+  # the param the car's CarParamsPersistent holds (Dec 7); this test CI lacks some of the car's flags (param 41)
+  lib.set_current_safety_param_sp(safety[3])
+  lib.set_safety_hooks(safety[0], 149)
+  lib.set_alternative_experience(safety[2])
+  lib.init_tests()
+  for addr, (bus, _, dat) in txs.items():
+    assert lib.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), hex(addr)
+
+
+def test_write_standby_file(tmp_path):
+  path = str(tmp_path / "adas_early_off")
+  assert not card.write_standby_file("safety 1 2 3 4\n", path)  # not armed: nothing created
+  open(path, "w").close()
+  assert card.write_standby_file("safety 1 2 3 4\n", path)
+  assert not card.write_standby_file("safety 1 2 3 4\n", path)  # unchanged: no flash write
+  assert open(path).read() == "safety 1 2 3 4\n"

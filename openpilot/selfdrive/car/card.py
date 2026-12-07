@@ -27,6 +27,7 @@ from opendbc.sunnypilot.car.hyundai.lateral_limits import set_live_limits
 from opendbc.sunnypilot.car.hyundai.radar_feed import set_radar_feed
 from opendbc.car.hyundai.interface import ioniq6_adas_early_off_car
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
+from opendbc.car.hyundai.hyundaicanfd import CanBus as HyundaiCanFdBus
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
@@ -92,6 +93,48 @@ def update_adas_early_off_flag(CP, path: str = ADAS_EARLY_OFF_FLAG) -> None:
       cloudlog.warning("adas early off disarmed")
   except OSError:
     cloudlog.exception("adas early off flag")
+
+
+STANDBY_RECORD_FRAMES = 100  # 1 s of card frames: every period up to ADRV_0x1da (1 Hz)
+
+
+def standby_file_text(safety: tuple[int, int, int, int], frames: list[list[CanData]], ecan: int) -> str:
+  """pandad's standby set (AdasEarlyOff in pandad.cc): the safety mode and card's own not-engaged frames on the ECAN,
+  first payload and period per address, so pandad can stand in for card between the ADAS DRV switch-off at ignition
+  and card's first frame (~3 s; the brake ECU faults after ~1.25 s without SCC frames once the car is Ready).
+  Diagnostic addresses (tester present) stay with pandad's own UDS logic."""
+  first: dict[int, bytes] = {}
+  count: dict[int, int] = {}
+  for sends in frames:
+    for c in sends:
+      if c[2] != ecan or c[0] >= 0x700 or len(c[1]) < 3:
+        continue
+      first.setdefault(c[0], bytes(c[1]))
+      count[c[0]] = count.get(c[0], 0) + 1
+  lines = ["safety " + " ".join(str(int(v)) for v in safety)]
+  for addr in sorted(first):
+    period = max(1, round(len(frames) / count[addr]))
+    lines.append(f"tx {ecan} {addr} {period} {first[addr].hex()}")
+  return "\n".join(lines) + "\n"
+
+
+def write_standby_file(text: str, path: str = ADAS_EARLY_OFF_FLAG) -> bool:
+  """Only while armed (the flag exists) and only when the content changed: no flash write on every start."""
+  try:
+    if not os.path.exists(path):
+      return False
+    with open(path) as f:
+      if f.read() == text:
+        return False
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+      f.write(text)
+    os.replace(tmp, path)
+    cloudlog.warning("adas early off: standby frames written")
+    return True
+  except OSError:
+    cloudlog.exception("adas early off standby frames")
+    return False
 
 
 def startup_cached_params(params) -> bytes | None:
@@ -234,6 +277,7 @@ class Car:
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
 
     self.ci_ready = False
+    self.standby_frames: list[list[CanData]] | None = []
     self.fast_start = not REPLAY and not self.CP.passive and ioniq6_fast_start(self.CP)
     CC_standby = car.CarControl.new_message()
     CC_standby.hudControl.leadDistanceBars = 2
@@ -361,6 +405,20 @@ class Car:
     now_nanos = int(time.monotonic() * 1e9)
     self.last_actuators_output, can_sends = self.CI.apply(CC, convert_carControlSP(CC_SP), now_nanos)
     self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
+    self.record_standby(can_sends)
+
+  def record_standby(self, can_sends: list[CanData]):
+    """card's first second of standby frames -> pandad's standby set for the next start."""
+    if self.standby_frames is None:
+      return
+    self.standby_frames.append(list(can_sends))
+    if len(self.standby_frames) >= STANDBY_RECORD_FRAMES:
+      cfg = self.CP.safetyConfigs[0]
+      safety = (int(cfg.safetyModel.raw), int(cfg.safetyParam), int(self.CP.alternativeExperience),
+                int(self.CP_SP_capnp.safetyParam))
+      if not REPLAY:
+        write_standby_file(standby_file_text(safety, self.standby_frames, HyundaiCanFdBus(self.CP).ECAN))
+      self.standby_frames = None
 
   def step(self):
     CS, CS_SP, RD = self.state_update()

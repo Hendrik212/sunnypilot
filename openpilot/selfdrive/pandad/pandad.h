@@ -18,11 +18,12 @@ static const std::vector<cereal::PandaState::PandaType> SUPPORTED_PANDA_TYPES = 
 class PandaSafety {
 public:
   PandaSafety(Panda *panda) : panda_(panda) {}
-  void configureSafetyMode(bool is_onroad);
+  // hold_car_mode: pandad's AdasEarlyOff has set the car mode before card (Ioniq 6 standby frames), keep it
+  void configureSafetyMode(bool is_onroad, bool hold_car_mode = false);
   bool getOffroadMode();
 
 private:
-  void updateMultiplexingMode();
+  void updateMultiplexingMode(bool hold_car_mode = false);
   std::vector<std::string> fetchCarParams();
   void setSafetyMode(const std::vector<std::string> &params_string);
 
