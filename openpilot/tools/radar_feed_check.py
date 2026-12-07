@@ -11,7 +11,7 @@ Stock reference (route 2bc): ~25 tracks per cycle. Op long without the feed (2be
 import collections
 import time
 
-import cereal.messaging as messaging
+import openpilot.cereal.messaging as messaging
 from opendbc.can.parser import CANParser
 from openpilot.common.params import Params
 
