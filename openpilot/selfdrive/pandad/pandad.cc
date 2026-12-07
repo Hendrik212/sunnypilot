@@ -223,8 +223,10 @@ private:
 
 // Ioniq 6 openpilot long: switch the ADAS DRV (0x730, ECAN = bus 1) off at ignition, before the car is Ready.
 // The ECU refuses communication control (0x28) with NRC 0x22 once the car is Ready, and card's own switch-off comes
-// about 8 s after ignition (routes 2c6-2cb), so a direct brake+start always ended in relayMalfunction. Armed by
-// /data/adas_early_off, which card writes after an openpilot-long start on that car and removes otherwise. On the
+// about 8 s after ignition (routes 2c6-2cb), so a direct brake+start always ended in relayMalfunction.
+// DORMANT, armed only by a hand-made /data/adas_early_off: route 2cf showed it works, but the brake ECU then latches
+// "SCC permanent fault" (TCS ACCEnable 3) ~3 s after Ready because openpilot's SCC frames only start ~8 s after
+// ignition. Kept for a future faster card start. On the
 // ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, then 28 03 01 until 68 03 or a refusal,
 // then tester present (3E 80) every second until card has taken over (ControlsReady + 3 s; its CarController sends
 // the same tester present). If card never comes, the tester present stops after MAX_HOLD and the ECU drops back to

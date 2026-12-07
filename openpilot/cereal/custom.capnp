@@ -372,6 +372,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     laneChangeRoadEdge @24;
     bigModelReady @25;
     cornerSpeed @26;
+    adasOffReady @27;
   }
 }
 

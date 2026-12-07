@@ -82,6 +82,7 @@ class SelfdriveD:
     self.excessive_actuation_check = ExcessiveActuationCheck()
     self.excessive_actuation = self.params.get("Offroad_ExcessiveActuation") is not None
     self.big_model_loading = False
+    self.adas_off_ready = False
     self.big_model_active = False
     self.big_model_failed = False
     self.big_model_ready_t = 0.
@@ -195,6 +196,11 @@ class SelfdriveD:
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
+
+    adas_off = self.params.get_bool("AdasOffReady")
+    if adas_off and not self.adas_off_ready:
+      self.events_sp.add(custom.OnroadEventSP.EventName.adasOffReady)
+    self.adas_off_ready = adas_off
 
     loading = self.params.get_bool("ChestnutLoading")
     if self.big_model_loading and not loading:

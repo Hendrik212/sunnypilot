@@ -25,7 +25,6 @@ from openpilot.selfdrive.car.helpers import convert_carControlSP, convert_to_cap
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, is_starpilot_lat_tune, has_increased_lat_limits
 from opendbc.sunnypilot.car.hyundai.lateral_limits import set_live_limits
 from opendbc.sunnypilot.car.hyundai.radar_feed import set_radar_feed
-from opendbc.car.hyundai.interface import ioniq6_adas_early_off_car
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
@@ -65,25 +64,6 @@ def can_comm_callbacks(logcan: messaging.SubSocket, sendcan: messaging.PubSocket
 
   return can_recv, can_send
 
-
-ADAS_EARLY_OFF_FLAG = "/data/adas_early_off"
-
-
-def update_adas_early_off_flag(CP, path: str = ADAS_EARLY_OFF_FLAG) -> None:
-  """Arms pandad's AdasEarlyOff (pandad.cc) for the next ignition: on an Ioniq 6 with openpilot long it switches the
-  ADAS DRV off while the car is still pre-ready. Any other start (stock long, other car) disarms it, so a stale flag
-  can never mute the ECU on a drive where openpilot does not take over."""
-  want = CP.openpilotLongitudinalControl and ioniq6_adas_early_off_car(CP)
-  try:
-    if want and not os.path.exists(path):
-      with open(path, "w"):
-        pass
-      cloudlog.warning("adas early off armed")
-    elif not want and os.path.exists(path):
-      os.remove(path)
-      cloudlog.warning("adas early off disarmed")
-  except OSError:
-    cloudlog.exception("adas early off flag")
 
 
 class Car:
@@ -298,8 +278,9 @@ class Car:
       # Initialize CarInterface, once controls are ready
       # TODO: this can make us miss at least a few cycles when doing an ECU knockout
       self.CI.init(self.CP, self.CP_SP, *self.can_callbacks)
-      if not REPLAY:
-        update_adas_early_off_flag(self.CP)
+      # Ioniq 6 op long: the ADAS DRV is off while the car is pre-ready, so the driver may start it now
+      if getattr(self.CI, "adas_drv_off", False):
+        self.params.put_bool("AdasOffReady", True)
       # signal pandad to switch to car safety mode
       self.params.put_bool("ControlsReady", True)
 

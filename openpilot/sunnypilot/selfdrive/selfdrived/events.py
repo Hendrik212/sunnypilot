@@ -263,6 +263,15 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: corner_speed_alert,
   },
 
+  # Ioniq 6 op long, pre-ready start: card switched the ADAS DRV off, the car may go Ready now
+  EventNameSP.adasOffReady: {
+    ET.PERMANENT: Alert(
+      "ADAS Off: Start the Car Now",
+      "openpilot longitudinal is ready",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 6.),
+  },
+
   EventNameSP.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",
