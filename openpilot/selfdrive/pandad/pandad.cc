@@ -13,6 +13,7 @@
 #include <utility>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
@@ -220,13 +221,190 @@ private:
   uint64_t end_ns_ = 0;
 };
 
-void can_recv(Panda *panda, PubMaster *pm, CanListen *listen = nullptr) {
+// Ioniq 6 openpilot long: switch the ADAS DRV (0x730, ECAN = bus 1) off at ignition, before the car is Ready.
+// The ECU refuses communication control (0x28) with NRC 0x22 once the car is Ready, and card's own switch-off comes
+// about 8 s after ignition (routes 2c6-2cb), so a direct brake+start always ended in relayMalfunction. Armed by
+// /data/adas_early_off, which card writes after an openpilot-long start on that car and removes otherwise. On the
+// ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, then 28 03 01 until 68 03 or a refusal,
+// then tester present (3E 80) every second until card has taken over (ControlsReady + 3 s; its CarController sends
+// the same tester present). If card never comes, the tester present stops after MAX_HOLD and the ECU drops back to
+// the default session after S3 (5 s), i.e. stock ADAS returns. Every step is logged with ms since ignition and the
+// car's power state (0x035 byte 16: 2 pre-ready, 4 Ready) so a start can be judged from /data/log.
+class AdasEarlyOff {
+public:
+  bool holds_safety() const { return state_ != State::IDLE && state_ != State::DONE; }
+
+  void observe(const std::vector<can_frame> &frames) {
+    if (state_ == State::IDLE || state_ == State::DONE) {
+      return;
+    }
+    for (const auto &f : frames) {
+      if (f.src != BUS) {
+        continue;
+      }
+      if (f.address == 0x1A0) {
+        last_1a0_ns_ = nanos_since_boot();
+      } else if (f.address == 0x35 && f.dat.size() > 16) {
+        power_ = uint8_t(f.dat[16]);
+      } else if (f.address == RX_ADDR && f.dat.size() >= 3) {
+        on_response(f.dat);
+      }
+    }
+  }
+
+  void update(Panda *panda, uint64_t frame, bool is_onroad, bool ignition) {
+    if (!ignition) {
+      if (holds_safety()) {
+        finish("ignition off");
+      }
+      state_ = State::IDLE;
+      tried_ = false;
+      return;
+    }
+    if (state_ == State::IDLE) {
+      if (tried_ || is_onroad || frame % 10 != 0) {
+        return;
+      }
+      tried_ = true;
+      if (access(FLAG, F_OK) != 0) {
+        return;
+      }
+      panda->set_power_saving(false);
+      panda->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
+      start_ns_ = nanos_since_boot();
+      start_frame_ = frame;
+      power_ = -1;
+      last_1a0_ns_ = 0;
+      onroad_frames_ = 0;
+      state_ = State::SESSION;
+      LOGW("adas early off: ignition, start");
+      return;
+    }
+    // responses arrive in can_recv; the step timers start here, on the same loop iteration
+    if (pending_comm_) {
+      pending_comm_ = false;
+      step_frame_ = frame;
+    }
+    if (pending_hold_) {
+      pending_hold_ = false;
+      step_frame_ = frame;
+      ready_frame_ = 0;
+    }
+    const uint64_t n = frame - start_frame_;
+    switch (state_) {
+      case State::SESSION:
+        if (n % 10 == 0) {
+          send(panda, {0x02, 0x10, 0x03});
+        }
+        if (n >= SESSION_FRAMES) {
+          finish("no session reply");
+        }
+        break;
+      case State::COMM:
+        if ((frame - step_frame_) % 20 == 0) {
+          if (comm_tries_++ >= 5) {
+            finish("no 0x28 reply");
+            break;
+          }
+          send(panda, {0x03, 0x28, 0x03, 0x01});
+        }
+        break;
+      case State::HOLD:
+        if ((frame - step_frame_) % 100 == 0) {
+          send(panda, {0x02, 0x3e, 0x80});
+        }
+        // ControlsReady is cleared on the onroad transition: only trust it once onroad has lasted a second
+        onroad_frames_ = is_onroad ? onroad_frames_ + 1 : 0;
+        if (onroad_frames_ > 100 && frame % 10 == 0 && ready_frame_ == 0 && params_.getBool("ControlsReady")) {
+          ready_frame_ = frame;
+        }
+        if (ready_frame_ != 0 && frame - ready_frame_ >= HANDOVER_FRAMES) {
+          finish("card took over");
+        } else if (frame - step_frame_ >= MAX_HOLD_FRAMES) {
+          finish("card never took over, letting the ECU time out");
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+private:
+  enum class State { IDLE, SESSION, COMM, HOLD, DONE };
+  static constexpr const char *FLAG = "/data/adas_early_off";
+  static constexpr uint32_t TX_ADDR = 0x730;
+  static constexpr uint32_t RX_ADDR = 0x738;
+  static constexpr long BUS = 1;
+  static constexpr uint64_t SESSION_FRAMES = 300;     // 3 s for the ECU to boot and answer
+  static constexpr uint64_t HANDOVER_FRAMES = 300;    // keep sending 3 s after ControlsReady
+  static constexpr uint64_t MAX_HOLD_FRAMES = 6000;   // 60 s
+
+  double ms() const { return (nanos_since_boot() - start_ns_) / 1e6; }
+
+  void send(Panda *panda, std::initializer_list<uint8_t> uds) {
+    std::array<uint8_t, 8> dat{};
+    std::copy(uds.begin(), uds.end(), dat.begin());
+    MessageBuilder msg;
+    auto frames = msg.initEvent().initSendcan(1);
+    frames[0].setAddress(TX_ADDR);
+    frames[0].setSrc(BUS);
+    frames[0].setDat(kj::arrayPtr(dat.data(), dat.size()));
+    panda->can_send(frames.asReader());
+  }
+
+  void on_response(const std::string &dat) {
+    const auto d = [&dat](size_t i) { return uint8_t(dat[i]); };
+    const uint8_t sid = d(1);
+    if (state_ == State::SESSION && sid == 0x50 && d(2) == 0x03) {
+      LOGW("adas early off: session at %.0f ms, power %d", ms(), power_);
+      state_ = State::COMM;
+      comm_tries_ = 0;
+      pending_comm_ = true;
+    } else if (state_ == State::COMM && sid == 0x68 && d(2) == 0x03) {
+      LOGW("adas early off: switched off at %.0f ms, power %d", ms(), power_);
+      state_ = State::HOLD;
+      pending_hold_ = true;
+    } else if (sid == 0x7f && dat.size() >= 4) {
+      LOGW("adas early off: NRC 0x%02x to 0x%02x at %.0f ms, power %d", d(3), d(2), ms(), power_);
+      if (d(3) != 0x78 && state_ == State::COMM && d(2) == 0x28) {
+        // e.g. 0x22: the car is Ready already. Nothing is held, the session times out and the ECU stays on.
+        LOGW("adas early off: refused, ECU left on");
+        state_ = State::DONE;
+      }
+    }
+  }
+
+  void finish(const char *why) {
+    const double since_1a0 = last_1a0_ns_ == 0 ? -1.0 : (nanos_since_boot() - last_1a0_ns_) / 1e6;
+    LOGW("adas early off: %s at %.0f ms, power %d, 0x1A0 last seen %.0f ms ago", why, ms(), power_, since_1a0);
+    state_ = State::DONE;  // pandad's own logic picks the safety mode again (NO_OUTPUT offroad, ELM327/car mode onroad)
+  }
+
+  Params params_;
+  State state_ = State::IDLE;
+  bool tried_ = false;
+  bool pending_comm_ = false;
+  bool pending_hold_ = false;
+  int power_ = -1;
+  int comm_tries_ = 0;
+  uint64_t start_ns_ = 0;
+  uint64_t last_1a0_ns_ = 0;
+  uint64_t start_frame_ = 0;
+  uint64_t step_frame_ = 0;
+  uint64_t ready_frame_ = 0;
+  uint64_t onroad_frames_ = 0;
+};
+
+void can_recv(Panda *panda, PubMaster *pm, CanListen *listen = nullptr, AdasEarlyOff *adas = nullptr) {
   static std::vector<can_frame> raw_can_data;
   {
     raw_can_data.clear();
     bool valid = panda->can_receive(raw_can_data);
     if (listen != nullptr) {
       listen->log(raw_can_data);
+    }
+    if (adas != nullptr) {
+      adas->observe(raw_can_data);
     }
 
     MessageBuilder msg;
@@ -584,10 +762,11 @@ void pandad_run(Panda *panda) {
   bool can_wake_active = false;
   CanWake can_wake;
   CanListen can_listen;
+  AdasEarlyOff adas_early_off;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
-    can_recv(panda, &pm, &can_listen);
+    can_recv(panda, &pm, &can_listen, &adas_early_off);
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -603,7 +782,8 @@ void pandad_run(Panda *panda) {
       }
       engaged_mads = process_mads_heartbeat(&sm);
       always_offroad = panda_safety.getOffroadMode();
-      if (auto ign = process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad, can_wake_active || can_listen.active())) {
+      if (auto ign = process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad,
+                                          can_wake_active || can_listen.active() || adas_early_off.holds_safety())) {
         ignition = *ign;
       }
       panda_safety.configureSafetyMode(is_onroad);
@@ -611,6 +791,7 @@ void pandad_run(Panda *panda) {
 
     can_wake_active = can_wake.update(panda, rk.frame(), is_onroad, ignition, can_listen.active());
     can_listen.update(panda, rk.frame(), is_onroad, ignition);
+    adas_early_off.update(panda, rk.frame(), is_onroad, ignition);
 
     // Send out peripheralState at 2Hz
     if (rk.frame() % 50 == 0) {
