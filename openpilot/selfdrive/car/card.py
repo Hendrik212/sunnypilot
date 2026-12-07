@@ -349,7 +349,8 @@ class Car:
                         self.params.get("SteerDeltaDownLow", return_default=True),
                         self.params.get("SteerDriverAllowanceLow", return_default=True),
                         self.params.get("SteerDeltaUpLow", return_default=True))
-        set_radar_feed(self.params.get_bool("RadarFeedTest"))  # TEST: radar-feed-test branch
+        # TEST: radar-feed-test branch; /data/radar_feed_on keeps it on across reboots
+        set_radar_feed(self.params.get_bool("RadarFeedTest") or os.path.exists("/data/radar_feed_on"))
       i += 1
       self.is_metric = self.params.get_bool("IsMetric")
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
