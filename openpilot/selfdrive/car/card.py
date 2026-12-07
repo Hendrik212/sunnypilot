@@ -96,6 +96,9 @@ def update_adas_early_off_flag(CP, path: str = ADAS_EARLY_OFF_FLAG) -> None:
 
 
 STANDBY_RECORD_FRAMES = 100  # 1 s of card frames: every period up to ADRV_0x1da (1 Hz)
+# card's very first frame still has SCC VSetDis 0, every later one 255 (no set speed): routes 2d3-2d6 sent 0 from
+# pandad and 255 from card. Record after it has settled, so the standby set matches what card sends.
+STANDBY_SKIP_FRAMES = 10
 
 
 def standby_file_text(safety: tuple[int, int, int, int], frames: list[list[CanData]], ecan: int) -> str:
@@ -278,6 +281,7 @@ class Car:
 
     self.ci_ready = False
     self.standby_frames: list[list[CanData]] | None = []
+    self.standby_skipped = 0
     self.fast_start = not REPLAY and not self.CP.passive and ioniq6_fast_start(self.CP)
     CC_standby = car.CarControl.new_message()
     CC_standby.hudControl.leadDistanceBars = 2
@@ -410,6 +414,9 @@ class Car:
   def record_standby(self, can_sends: list[CanData]):
     """card's first second of standby frames -> pandad's standby set for the next start."""
     if self.standby_frames is None:
+      return
+    self.standby_skipped += 1
+    if self.standby_skipped <= STANDBY_SKIP_FRAMES:
       return
     self.standby_frames.append(list(can_sends))
     if len(self.standby_frames) >= STANDBY_RECORD_FRAMES:

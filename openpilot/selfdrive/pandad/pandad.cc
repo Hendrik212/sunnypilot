@@ -234,7 +234,12 @@ private:
 //    ~1.25 s after Ready (2d0, 2d2: Ready 0.9-1.0 s, fault 2.15-2.25 s). The ADAS DRV already sends 0x1A0 a few ms
 //    after ignition, so muting it sooner does not help;
 //  - card's first frames come at ~3 s even with its fast start.
-// So pandad switches the ECU off at ignition (pre-ready) and fills the gap itself: it sets the car's safety mode and
+// Route 2d6: switched off at ignition, the car then stayed pre-ready for 6 s (brake not registered on the first
+// press) and the brake ECU faulted 3.35 s after ignition, still pre-ready; the starts that went straight to Ready
+// (2d3, 2d5) were fine. So the session opens at ignition but the switch-off waits for the start button (power 3,
+// accepted there: route 2d0, 0.80 s, ~0.4 s before Ready). If the car stays pre-ready long enough for card to start,
+// card switches it off itself in pre-ready and sends at once (the old pre-ready procedure, routes 2c6-2cb).
+// After the switch-off pandad fills the gap to card itself: it sets the car's safety mode and
 // sends card's own standby frames (SCC not engaged, zero torque) until card's first sendcan. card writes those
 // frames, the safety mode and their periods into /data/adas_early_off (card.py StandbyRecorder); the file's presence
 // arms the switch-off, an empty file only switches off. Format, one per line:
@@ -242,7 +247,8 @@ private:
 //   tx <bus> <address> <period in 10 ms frames> <hex payload>
 // Every payload is an HKG CAN-FD frame with CRC-16 in bytes 0-1 and an 8-bit counter in byte 2; the counter carries
 // on from the ECU's last frame of the same address.
-// Ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, then 28 03 01 until 68 03 or a refusal; then
+// Ignition edge (offroad): ELM327 safety, 10 03 every 100 ms until 50 03, tester present each second (ARMED) until
+// power 3, then 28 03 01 until 68 03 or a refusal; then
 // tester present until card has taken over (ControlsReady + 3 s; its CarController sends the same tester present).
 // If card never comes, the tester present and the standby frames stop after MAX_HOLD and the ECU drops back to the
 // default session after S3 (5 s), i.e. stock ADAS returns. Every step is logged with ms since ignition and the power
@@ -373,6 +379,26 @@ public:
           finish(panda, "no session reply");
         }
         break;
+      case State::ARMED:
+        if (g_last_sendcan_ns.load() > start_ns_) {
+          // card came first (car still pre-ready): its CarInterface switched the ECU off and it is sending already
+          LOGW("adas early off: card sending at %.0f ms before the start button, power %d", ms(), power_);
+          state_ = State::HOLD;
+          step_frame_ = frame;
+          ready_frame_ = 0;
+          feed_done_ = true;
+        } else if (power_ == 3 || power_ == 4) {
+          LOGW("adas early off: start button at %.0f ms, power %d", ms(), power_);
+          send(panda, {0x03, 0x28, 0x03, 0x01});
+          state_ = State::COMM;
+          comm_tries_ = 1;
+          step_frame_ = frame;
+        } else if (frame - step_frame_ >= ARMED_MAX_FRAMES) {
+          finish(panda, "no start button");
+        } else if ((frame - step_frame_) % 100 == 0) {
+          send(panda, {0x02, 0x3e, 0x80});
+        }
+        break;
       case State::COMM:
         if ((frame - step_frame_) % 20 == 0) {
           if (comm_tries_++ >= 5) {
@@ -415,12 +441,13 @@ public:
   }
 
 private:
-  enum class State { IDLE, SESSION, COMM, HOLD, RESUME, DONE };
+  enum class State { IDLE, SESSION, ARMED, COMM, HOLD, RESUME, DONE };
   static constexpr const char *FLAG = "/data/adas_early_off";
   static constexpr uint32_t TX_ADDR = 0x730;
   static constexpr uint32_t RX_ADDR = 0x738;
   static constexpr long BUS = 1;
   static constexpr uint64_t SESSION_FRAMES = 300;     // 3 s for the ECU to boot and answer
+  static constexpr uint64_t ARMED_MAX_FRAMES = 60000;  // 10 min pre-ready
   static constexpr uint64_t HANDOVER_FRAMES = 300;    // keep sending 3 s after ControlsReady
   static constexpr uint64_t MAX_HOLD_FRAMES = 6000;   // 60 s
   static constexpr uint64_t QUIET_NS = 60000000ULL;   // 0x1A0 (20 ms period) gone for 60 ms: the ECU is really off
@@ -504,11 +531,10 @@ private:
     const auto d = [&dat](size_t i) { return uint8_t(dat[i]); };
     const uint8_t sid = d(1);
     if (state_ == State::SESSION && sid == 0x50 && d(2) == 0x03) {
-      LOGW("adas early off: session at %.0f ms, power %d", ms(), power_);
-      state_ = State::COMM;
-      comm_tries_ = 0;
+      LOGW("adas early off: session at %.0f ms, power %d, waiting for the start button", ms(), power_);
+      state_ = State::ARMED;
       pending_hold_ = false;
-      pending_comm_ = true;
+      pending_comm_ = true;  // ARMED's tester present timer starts on the next loop
     } else if (state_ == State::COMM && sid == 0x68 && d(2) == 0x03) {
       LOGW("adas early off: switched off at %.0f ms, power %d", ms(), power_);
       state_ = State::HOLD;

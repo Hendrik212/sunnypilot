@@ -122,3 +122,20 @@ def test_write_standby_file(tmp_path):
   assert card.write_standby_file("safety 1 2 3 4\n", path)
   assert not card.write_standby_file("safety 1 2 3 4\n", path)  # unchanged: no flash write
   assert open(path).read() == "safety 1 2 3 4\n"
+
+
+def test_record_standby_skips_first_frames(monkeypatch):
+  """card's first frame has VSetDis 0, later ones 255: the recorded set must come from the settled frames"""
+  from types import SimpleNamespace
+  written = []
+  monkeypatch.setattr(card, "write_standby_file", lambda text, path=None: written.append(text))
+  CI = ioniq6_ci()
+  fake = SimpleNamespace(standby_frames=[], standby_skipped=0, CP=CI.CP,
+                         CP_SP_capnp=SimpleNamespace(safetyParam=2))
+  first = [(0x1a0, b"\x00" * 32, 1)]
+  settled = [(0x1a0, b"\x00" * 12 + b"\xff" + b"\x00" * 19, 1)]
+  for i in range(card.STANDBY_SKIP_FRAMES + card.STANDBY_RECORD_FRAMES):
+    card.Car.record_standby(fake, first if i < card.STANDBY_SKIP_FRAMES else settled)
+  assert len(written) == 1 and fake.standby_frames is None
+  _, txs = parse(written[0])
+  assert txs[0x1a0][2][12] == 0xff
