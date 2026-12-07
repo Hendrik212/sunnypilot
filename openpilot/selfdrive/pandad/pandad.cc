@@ -247,11 +247,38 @@ private:
 // If card never comes, the tester present and the standby frames stop after MAX_HOLD and the ECU drops back to the
 // default session after S3 (5 s), i.e. stock ADAS returns. Every step is logged with ms since ignition and the power
 // state (2 pre-ready, 3 start button, 4 Ready), so a start can be judged from /data/log.
+// Comma reboot while Ready: once card has taken over, the standby set and the tester present go into the panda's
+// hold (panda board/adas_hold.h, armed HOLD_S). If the heartbeat is lost the panda keeps the car mode and sends them
+// itself; pandad.py then skips the panda reset, and here RESUME keeps the car mode until card's first frame, clears
+// the panda hold and arms it again once card has taken over.
 class AdasEarlyOff {
 public:
   bool holds_safety() const { return state_ != State::IDLE && state_ != State::DONE; }
   // the car safety mode is set by us: PandaSafety must not drop back to ELM327 on the onroad transition
   bool holds_car_mode() const { return car_mode_ && holds_safety(); }
+  // the panda would hold the ADAS DRV off if the comma went away now: keep its car mode on exit
+  bool hold_armed() const { return hold_armed_; }
+
+  // before the main loop: a panda hold running means the comma rebooted while the car was Ready
+  void resume_if_held(Panda *panda) {
+    const auto st = panda->adas_hold_status();
+    if (!st || (*st)[0] != 1) {
+      return;
+    }
+    std::ifstream in(FLAG);
+    have_standby_ = adas_standby::parse(in, safety_, txs_);
+    start_ns_ = nanos_since_boot();
+    resume_ns_ = start_ns_;
+    tried_ = true;
+    car_mode_ = true;
+    feeding_ = false;
+    feed_done_ = true;
+    fed_ = 0;
+    resume_frames_ = 0;
+    state_ = State::RESUME;
+    LOGW("adas early off: panda holds the ADAS DRV off after a reboot (%d s of %d, %d frames), waiting for card",
+         (*st)[2], (*st)[1], (*st)[3]);
+  }
   using Tx = adas_standby::Tx;
 
   void observe(const std::vector<can_frame> &frames) {
@@ -280,14 +307,26 @@ public:
   }
 
   void update(Panda *panda, uint64_t frame, bool is_onroad, bool ignition) {
+    if (state_ == State::RESUME) {
+      resume_frames_++;
+    }
     if (!ignition) {
+      if (state_ == State::RESUME && resume_frames_ < 100) {
+        return;  // no panda state read yet after the reboot
+      }
       if (holds_safety()) {
         finish(panda, "ignition off");
+      }
+      if (!hold_cmds_.empty() || hold_armed_) {
+        hold_cmds_.clear();
+        hold_armed_ = false;
+        panda->adas_hold_command(adas_standby::HOLD_CLEAR, 0, 0);
       }
       state_ = State::IDLE;
       tried_ = false;
       return;
     }
+    pump_hold(panda);
     if (state_ == State::IDLE) {
       if (tried_ || is_onroad || frame % 10 != 0) {
         return;
@@ -298,6 +337,8 @@ public:
       }
       std::ifstream in(FLAG);
       have_standby_ = adas_standby::parse(in, safety_, txs_);
+      panda->adas_hold_command(adas_standby::HOLD_CLEAR, 0, 0);  // last drive's hold, if any
+      hold_armed_ = false;
       panda->set_power_saving(false);
       panda->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
       start_ns_ = nanos_since_boot();
@@ -341,6 +382,17 @@ public:
           send(panda, {0x03, 0x28, 0x03, 0x01});
         }
         break;
+      case State::RESUME:
+        if (g_last_sendcan_ns.load() > resume_ns_) {
+          panda->adas_hold_command(adas_standby::HOLD_CLEAR, 0, 0);
+          LOGW("adas early off: card sending at %.0f ms after the reboot, panda hold cleared, power %d", ms(), power_);
+          state_ = State::HOLD;
+          step_frame_ = frame;
+          ready_frame_ = 0;
+        } else if (resume_frames_ >= RESUME_MAX_FRAMES) {
+          finish(panda, "no card after the reboot");
+        }
+        break;
       case State::HOLD:
         feed(panda, frame);
         if ((frame - step_frame_) % 100 == 0) {
@@ -363,7 +415,7 @@ public:
   }
 
 private:
-  enum class State { IDLE, SESSION, COMM, HOLD, DONE };
+  enum class State { IDLE, SESSION, COMM, HOLD, RESUME, DONE };
   static constexpr const char *FLAG = "/data/adas_early_off";
   static constexpr uint32_t TX_ADDR = 0x730;
   static constexpr uint32_t RX_ADDR = 0x738;
@@ -372,6 +424,23 @@ private:
   static constexpr uint64_t HANDOVER_FRAMES = 300;    // keep sending 3 s after ControlsReady
   static constexpr uint64_t MAX_HOLD_FRAMES = 6000;   // 60 s
   static constexpr uint64_t QUIET_NS = 60000000ULL;   // 0x1A0 (20 ms period) gone for 60 ms: the ECU is really off
+  static constexpr uint64_t RESUME_MAX_FRAMES = 12000;  // 120 s; the panda gives up after HOLD_S anyway
+  static constexpr uint16_t HOLD_S = 90;               // comma boot ~20-40 s + card ~3 s
+  static constexpr size_t HOLD_CMDS_PER_LOOP = 10;     // ~110 control writes, spread so CAN reads keep up
+
+  void pump_hold(Panda *panda) {
+    for (size_t i = 0; i < HOLD_CMDS_PER_LOOP && hold_idx_ < hold_cmds_.size(); i++, hold_idx_++) {
+      const auto &c = hold_cmds_[hold_idx_];
+      panda->adas_hold_command(c.request, c.param1, c.param2);
+    }
+    if (!hold_cmds_.empty() && hold_idx_ >= hold_cmds_.size()) {
+      hold_cmds_.clear();
+      const auto st = panda->adas_hold_status();
+      hold_armed_ = st && (*st)[1] == HOLD_S;
+      LOGW("adas early off: panda hold %s (%d s) for a comma reboot", hold_armed_ ? "armed" : "NOT armed",
+           st ? (*st)[1] : -1);
+    }
+  }
 
   double ms() const { return (nanos_since_boot() - start_ns_) / 1e6; }
 
@@ -463,6 +532,15 @@ private:
       // card never came: back to the pre-card mode, PandaSafety sets the car mode once card is ready
       panda->set_safety_model(cereal::CarParams::SafetyModel::ELM327, 1U);
     }
+    if (std::string(why) == "card took over" && have_standby_) {
+      hold_cmds_ = adas_standby::hold_commands(txs_, HOLD_S);
+      hold_idx_ = 0;
+      if (hold_cmds_.empty()) {
+        LOGW("adas early off: standby set too large for the panda hold");
+      }
+    } else if (state_ == State::RESUME) {
+      panda->adas_hold_command(adas_standby::HOLD_CLEAR, 0, 0);
+    }
     feeding_ = false;
     car_mode_ = false;
     state_ = State::DONE;  // pandad's own logic picks the safety mode again (NO_OUTPUT offroad, ELM327/car mode onroad)
@@ -477,6 +555,11 @@ private:
   bool car_mode_ = false;
   bool feeding_ = false;
   bool feed_done_ = false;
+  bool hold_armed_ = false;
+  std::vector<adas_standby::HoldCmd> hold_cmds_;
+  size_t hold_idx_ = 0;
+  uint64_t resume_ns_ = 0;
+  uint64_t resume_frames_ = 0;
   std::array<uint32_t, 4> safety_{};
   std::vector<Tx> txs_;
   int power_ = -1;
@@ -860,6 +943,7 @@ void pandad_run(Panda *panda) {
   CanWake can_wake;
   CanListen can_listen;
   AdasEarlyOff adas_early_off;
+  adas_early_off.resume_if_held(panda);
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
@@ -909,8 +993,9 @@ void pandad_run(Panda *panda) {
     rk.keepTime();
   }
 
-  // Close relay on exit to prevent a fault
-  if (is_onroad && !engaged) {
+  // Close relay on exit to prevent a fault. Not with an armed ADAS DRV hold (comma reboot while the Ioniq 6 is
+  // Ready): the panda keeps the car mode and the ADAS DRV muted, NO_OUTPUT would let it come back.
+  if (is_onroad && !engaged && !adas_early_off.hold_armed()) {
     panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
   }
 

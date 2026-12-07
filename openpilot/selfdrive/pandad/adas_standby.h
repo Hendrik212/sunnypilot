@@ -94,4 +94,43 @@ inline void advance(Tx &t) {
   t.dat[1] = uint8_t(crc >> 8);
 }
 
+// Panda hold through a comma reboot (panda board/adas_hold.h): control requests that upload the standby set plus the
+// tester present and arm it. Empty when it does not fit the panda's slots.
+struct HoldCmd {
+  uint8_t request;
+  uint16_t param1;
+  uint16_t param2;
+};
+
+constexpr uint8_t HOLD_CLEAR = 0x9a, HOLD_HEADER = 0x9b, HOLD_PERIOD = 0x9c, HOLD_DATA = 0x9d, HOLD_ARM = 0x9e,
+                  HOLD_STATUS = 0x9f;
+constexpr size_t HOLD_SLOTS = 12;
+
+inline std::vector<HoldCmd> hold_commands(const std::vector<Tx> &txs, uint16_t seconds) {
+  std::vector<Tx> all = txs;
+  Tx tp{};
+  tp.bus = 1;
+  tp.address = 0x730;
+  tp.period = 100;  // 1 s in 10 ms frames, S3 is 5 s
+  tp.dat = {0x02, 0x3e, 0x80, 0, 0, 0, 0, 0};
+  all.push_back(tp);
+  std::vector<HoldCmd> cmds;
+  if (all.size() > HOLD_SLOTS) {
+    return cmds;
+  }
+  cmds.push_back({HOLD_CLEAR, 0, 0});
+  for (size_t slot = 0; slot < all.size(); slot++) {
+    const Tx &t = all[slot];
+    const bool hkg = t.address < 0x700;  // CAN-FD ADAS frames: counter + CRC; the UDS tester present as is
+    cmds.push_back({HOLD_HEADER, uint16_t(slot << 11 | (t.address & 0x7FF)),
+                    uint16_t(uint16_t(t.bus) << 14 | uint16_t(hkg) << 13 | t.dat.size())});
+    cmds.push_back({HOLD_PERIOD, uint16_t(slot), uint16_t(t.period * 10)});
+    for (size_t off = 0; off + 1 < t.dat.size(); off += 2) {
+      cmds.push_back({HOLD_DATA, uint16_t(slot << 8 | off), uint16_t(t.dat[off] | t.dat[off + 1] << 8)});
+    }
+  }
+  cmds.push_back({HOLD_ARM, seconds, 0});
+  return cmds;
+}
+
 }  // namespace adas_standby

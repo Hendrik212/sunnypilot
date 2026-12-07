@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <ctime>
 #include <functional>
@@ -72,6 +73,10 @@ public:
   bool up_to_date();
   void set_power_saving(bool power_saving);
   void send_heartbeat(bool engaged, bool engaged_mads);
+  // fork: Ioniq 6 ADAS DRV hold in the panda (control requests 0x9a-0x9f, panda board/adas_hold.h)
+  void adas_hold_command(uint8_t request, uint16_t param1, uint16_t param2);
+  // sending, armed seconds, elapsed seconds, frames sent; nullopt on old firmware
+  std::optional<std::array<uint8_t, 4>> adas_hold_status();
   void set_can_fd_auto(uint16_t bus, bool enabled);
   void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
   bool can_receive(std::vector<can_frame>& out_vec);

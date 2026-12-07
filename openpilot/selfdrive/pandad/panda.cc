@@ -32,6 +32,18 @@ void Panda::set_safety_model(cereal::CarParams::SafetyModel safety_model, uint16
   handle->control_write(0xdc, (uint16_t)safety_model, safety_param);
 }
 
+void Panda::adas_hold_command(uint8_t request, uint16_t param1, uint16_t param2) {
+  handle->control_write(request, param1, param2);
+}
+
+std::optional<std::array<uint8_t, 4>> Panda::adas_hold_status() {
+  std::array<uint8_t, 4> st{};
+  if (handle->control_read(0x9f, 0, 0, st.data(), st.size()) != (int)st.size()) {
+    return std::nullopt;
+  }
+  return st;
+}
+
 void Panda::set_alternative_experience(uint16_t alternative_experience, uint16_t safety_param_sp) {
   handle->control_write(0xdf, alternative_experience, safety_param_sp);
 }

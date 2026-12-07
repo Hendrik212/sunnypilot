@@ -78,8 +78,39 @@ static void test_parse_rejects() {
   }
 }
 
+// same encoding as panda tests/test_adas_hold.py upload(), which runs it through the firmware
+static void test_hold_commands() {
+  std::istringstream in("safety 28 149 1024 2\n"
+                        "tx 1 416 2 7bd70000207564000000000200080000fff33f0a320000000000000000000000\n"
+                        "tx 1 512 5 677600e13a000000\n");
+  std::array<uint32_t, 4> safety{};
+  std::vector<Tx> txs;
+  CHECK(adas_standby::parse(in, safety, txs));
+  const auto cmds = adas_standby::hold_commands(txs, 90);
+  // clear, (header, period, len/2 data) per slot incl. the tester present, arm
+  CHECK(cmds.size() == 1 + (2 + 16) + (2 + 4) + (2 + 4) + 1);
+  CHECK(cmds.front().request == adas_standby::HOLD_CLEAR);
+  CHECK(cmds.back().request == adas_standby::HOLD_ARM && cmds.back().param1 == 90);
+  CHECK(cmds[1].request == adas_standby::HOLD_HEADER && cmds[1].param1 == 0x1a0 &&
+        cmds[1].param2 == (1 << 14 | 1 << 13 | 32));
+  CHECK(cmds[2].request == adas_standby::HOLD_PERIOD && cmds[2].param1 == 0 && cmds[2].param2 == 20);
+  CHECK(cmds[3].request == adas_standby::HOLD_DATA && cmds[3].param1 == 0 && cmds[3].param2 == (0xd7 << 8 | 0x7b));
+  CHECK(cmds[4].param1 == 2 && cmds[4].param2 == (0x00 << 8 | 0x00));
+  const auto &h2 = cmds[1 + 18];  // slot 1: 0x200, 50 ms
+  CHECK(h2.request == adas_standby::HOLD_HEADER && h2.param1 == (1 << 11 | 0x200) && h2.param2 == (1 << 14 | 1 << 13 | 8));
+  CHECK(cmds[1 + 18 + 1].param2 == 50);
+  const auto &tp = cmds[1 + 18 + 6];  // slot 2: tester present, no counter/CRC, 1 s
+  CHECK(tp.request == adas_standby::HOLD_HEADER && tp.param1 == (2 << 11 | 0x730) && tp.param2 == (1 << 14 | 8));
+  CHECK(cmds[1 + 18 + 6 + 1].param2 == 1000);
+  CHECK(cmds[1 + 18 + 6 + 2].param2 == (0x3e << 8 | 0x02));
+
+  std::vector<Tx> many(12, txs[1]);  // 12 + tester present > 12 panda slots
+  CHECK(adas_standby::hold_commands(many, 90).empty());
+}
+
 int main() {
   return run_native_test([] {
+    test_hold_commands();
     test_checksum_matches_car_frames();
     test_parse_and_advance();
     test_parse_rejects();

@@ -60,6 +60,17 @@ def flash_panda(panda_serial: str):
   panda.close()
 
 
+def adas_hold_active(panda: Panda) -> bool:
+  """Fork (Ioniq 6 op long): the internal panda keeps the ADAS DRV muted through a comma reboot while the car is
+  Ready (panda board/adas_hold.h). Resetting the panda would end that hold, so the first reset is skipped."""
+  try:
+    dat = panda._handle.controlRead(Panda.REQUEST_IN, 0x9f, 0, 0, 4)
+    return len(dat) == 4 and dat[0] == 1
+  except Exception:
+    cloudlog.exception("pandad.adas_hold_status")
+    return False
+
+
 def check_panda_support(panda_serials: list[str]) -> list[str]:
   spi_serials = set(Panda.spi_list())
   for serial in panda_serials:
@@ -90,9 +101,13 @@ def main() -> None:
   signal.signal(signal.SIGINT, signal_handler)
 
   # check health for lost heartbeat
+  adas_hold = False
   try:
     for s in Panda.list():
       with Panda(s) as p:
+        if p.is_internal() and adas_hold_active(p):
+          adas_hold = True
+          cloudlog.event("pandad.adas_hold", error=False)
         health = p.health()
         if p.is_internal() and health["heartbeat_lost"]:
           Params().put_bool("PandaHeartbeatLost", True, block=True)
@@ -104,7 +119,9 @@ def main() -> None:
   while not do_exit:
     try:
       cloudlog.event("pandad.flash_and_connect", count=count)
-      if (count % 2) == 0:
+      if count == 0 and adas_hold:
+        cloudlog.warning("panda holds the ADAS DRV off, not resetting it")
+      elif (count % 2) == 0:
         HARDWARE.reset_internal_panda()
       else:
         HARDWARE.recover_internal_panda()
