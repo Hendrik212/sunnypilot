@@ -38,9 +38,44 @@ def test_measure_amplitude_and_kind():
   assert wb.measure(_window(100.0, plan_gain=1.5))["kind"] == "lane"
 
 
-@pytest.mark.parametrize("kw", [{"hands": 80.0}, {"pressed": True}, {"blinker": 1}, {"kph": 40.0}, {"bend": 0.6}])
+@pytest.mark.parametrize("kw", [{"pressed": True}, {"blinker": 1}, {"kph": 40.0}, {"bend": 1.5}])
 def test_gates_drop_the_window(kw):
   assert "amp" not in wb.measure(_window(100.0, **kw))
+
+
+def test_gentle_bend_counts():
+  # route 2e3 (2026-12-10): the ping pong ran in slight highway bends, |des la| 0.3-0.6
+  m = wb.measure(_window(100.0, amp_deg=0.3, bend=0.6))
+  assert m["amp"] == pytest.approx(0.3, rel=0.05)
+
+
+def _fight_window(t_end, drv_amp, hands=80.0):
+  w = _window(t_end, amp_deg=0.3, hands=hands)
+  w["drv_tq"] = hands + drv_amp * np.sqrt(2) * np.sin(2 * np.pi * 0.4 * w["t"])
+  return w
+
+
+def test_hands_on_steady_is_a_quiet_fight_window():
+  m = wb.measure(_window(100.0, hands=80.0))
+  assert m["kind"] == "fight" and m["amp"] < wb.OFF_DEG
+
+
+def test_hands_on_swinging_is_a_fight():
+  m = wb.measure(_fight_window(100.0, drv_amp=60.0))
+  assert m["kind"] == "fight"
+  assert m["drv_osc"] == pytest.approx(60.0, rel=0.2)
+  assert m["amp"] > wb.ON_DEG
+
+
+def test_fight_episode_never_suggests(tmp_path):
+  w = _watch(tmp_path)
+  t = 100.0
+  for _ in range(20):
+    st = w.update(t, _fight_window(t, drv_amp=60.0))
+    t += wb.STEP_S
+  assert st["active"] and w.kind == "fight"
+  events = [json.loads(x)["event"] for x in open(tmp_path / "e.jsonl")]
+  assert "start" in events and "suggest" not in events
 
 
 def _watch(tmp_path, params=None, log=None):

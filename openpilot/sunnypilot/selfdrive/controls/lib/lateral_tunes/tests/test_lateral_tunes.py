@@ -1010,3 +1010,38 @@ def test_highway_friction_scale_is_a_clamped_live_param_and_only_scales_friction
   assert f_term(0.0, 25.0) != pytest.approx(f_term(1.0, 25.0), abs=1e-6)
   assert f_term(0.0, 10.0) == pytest.approx(f_term(1.0, 10.0), abs=1e-9)
   params.put("LatHighwayFrictionScale", 1.0, block=True)
+
+
+def test_highway_bend_gain_is_a_clamped_live_param_and_only_acts_in_highway_bends():
+  from openpilot.sunnypilot.selfdrive.controls.lib.lateral_tunes.ioniq6_starpilot import highway_bend_gain_scale
+  ctl, VM, _ = _make_controller(HYUNDAI.HYUNDAI_IONIQ_6, starpilot=True)
+  p = ctl.profile
+  assert p.highway_bend_gain == 1.0
+  params = Params()
+  if b"LatHighwayBendGain" in params.all_keys():  # needs a params build with the new key
+    for v, expected in ((0.8, 0.8), (5.0, 1.0), (0.1, 0.5), (float("nan"), 1.0)):
+      params.put("LatHighwayBendGain", v, block=True)
+      p.get_params(params)
+      assert p.highway_bend_gain == pytest.approx(expected)
+    params.put("LatHighwayBendGain", 1.0, block=True)
+  else:
+    p.get_params(params)  # an unknown key must not raise
+    assert p.highway_bend_gain == 1.0
+
+  assert highway_bend_gain_scale(30.0, 0.6, 1.0) == 1.0           # default: bit-identical
+  assert highway_bend_gain_scale(30.0, 0.6, 0.8) == pytest.approx(0.8)
+  assert highway_bend_gain_scale(30.0, -0.6, 0.8) == pytest.approx(0.8)
+  assert highway_bend_gain_scale(30.0, 0.05, 0.8) == 1.0          # straight
+  assert highway_bend_gain_scale(15.0, 0.6, 0.8) == 1.0           # below 72 km/h
+  assert highway_bend_gain_scale(30.0, 0.30, 0.8) == pytest.approx(0.9)
+
+  def out(gain, v, curv):
+    c, vm, _ = _make_controller(HYUNDAI.HYUNDAI_IONIQ_6, starpilot=True)
+    c.profile.highway_bend_gain = gain
+    for _ in range(50):
+      o, _, _ = _run(c, vm, v_ego=v, curvature=curv)
+    return o
+  # 30 m/s, curvature 0.0007 -> 0.63 m/s^2: trimmed; city speed or straight: untouched
+  assert abs(out(0.8, 30.0, 0.0007)) < abs(out(1.0, 30.0, 0.0007))
+  assert out(0.8, 12.0, 0.004) == pytest.approx(out(1.0, 12.0, 0.004), abs=1e-9)
+  assert out(0.8, 30.0, 0.0) == pytest.approx(out(1.0, 30.0, 0.0), abs=1e-9)

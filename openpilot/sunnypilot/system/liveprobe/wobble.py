@@ -45,7 +45,10 @@ ON_HOLD_S, OFF_HOLD_S = 10.0, 20.0
 # the highway / country 1.03-1.18 (lane loop), 2a9 country straights 0.94 (the car swings more than asked).
 PLAN_RATIO = 1.0
 KIND_N, KIND_NEED = 5, 4  # episode kind: the newest KIND_N windows, KIND_NEED of them must agree for "steer"
-STRAIGHT_LA = 0.3  # m/s^2, |desired lat accel| over the last second
+# m/s^2, |desired lat accel| over the last second. Was 0.3 (straights only) until 2026-12-10: route 2e3
+# ping-ponged in slight highway bends (|des la| 0.3-0.6 at 100 km/h) and the detector saw nothing. BAND
+# already removes the steady bend part, so only real curves (country corners, ramps) are left out.
+STRAIGHT_LA = 1.2
 HANDS_TQ = 40.0  # driver torque, 1 s mean
 PRESS_CLEAR_S = 5.0
 BLINK_CLEAR_S = 5.0
@@ -53,6 +56,12 @@ TRIAL_NEED_S = 120.0
 COOLDOWN_S = 300.0
 STALE_S = 10.0  # the panel hides a status older than this
 TICK_S = 10.0  # route-log line while an episode runs
+# Driver fight (2026-12-10, route 2e3): with the hands on the wheel against the swing, the hands gate
+# drops the window. Hands-on windows (>= FIGHT_MIN_S of |drv| 1 s mean >= HANDS_TQ, engaged, no
+# blinker) count as "fight" when the driver torque swings in BAND: 2e3 highway hands-on bends 40,
+# straights 31, hands-off 12-16 (CAN units, RMS). Display and log only, never a suggestion.
+FIGHT_MIN_S = 8.0
+FIGHT_TQ = 38.0
 NO_DATA_END_S = 30.0  # an episode ends after this long without a valid measurement (town, takeover, bends)
 
 # (param, value, label): offered in order while the current value is below the step's value
@@ -99,12 +108,40 @@ def valid_mask(d: dict[str, np.ndarray], v_min: float = V_MIN) -> np.ndarray:
   return ok
 
 
+def fight_mask(d: dict[str, np.ndarray], v_min: float = V_MIN) -> np.ndarray:
+  """Hands-on samples: engaged, fast enough, no blinker, driver on the wheel, not a real curve."""
+  ok = (d["lat"] > 0.5) & (d["v"] > v_min)
+  ok &= _mean(np.abs(d["drv_tq"]), int(FS)) >= HANDS_TQ
+  ok &= ~_dilate(d["blinker"] != 0, int(BLINK_CLEAR_S * FS))
+  ok &= ~_dilate(np.abs(d["des_la"]) > STRAIGHT_LA, int(FS))
+  ok[:int(FS)] = False
+  ok[-int(FS):] = False
+  return ok
+
+
+def measure_fight(d: dict[str, np.ndarray], v_min: float = V_MIN) -> dict:
+  ok = fight_mask(d, v_min)
+  r = {"valid_s": 0.0, "fight_s": float(ok.sum() / FS)}
+  if r["fight_s"] < FIGHT_MIN_S:
+    return r
+  drv = _band(d["drv_tq"], *BAND)[ok]
+  wheel = _band(d["ang"], *BAND)[ok]
+  r.update(drv_osc=float(np.sqrt(np.mean(drv ** 2))), wheel=float(np.sqrt(np.mean(wheel ** 2))),
+           kph=float(np.median(d["v"][ok]) * 3.6))
+  r["kind"] = "fight"
+  # amp drives the on/off hysteresis: driver swing scaled onto the wheel thresholds (FIGHT_TQ -> ON_DEG)
+  r["amp"] = r["drv_osc"] / FIGHT_TQ * ON_DEG
+  return r
+
+
 def measure(d: dict[str, np.ndarray], v_min: float = V_MIN) -> dict:
-  """Wheel swing (deg RMS in BAND) over the valid samples of one window, and which loop it is."""
+  """Wheel swing (deg RMS in BAND) over the valid samples of one window, and which loop it is.
+  A window without enough hands-off time is measured as a possible driver fight instead."""
   ok = valid_mask(d, v_min)
   r = {"valid_s": float(ok.sum() / FS)}
   if r["valid_s"] < MIN_VALID_S:
-    return r
+    f = measure_fight(d, v_min)
+    return f if "amp" in f else r
   wheel = _band(d["ang"], *BAND)[ok]
   plan = _band(d["des_la"], *BAND)[ok]
   act = _band(d["act_la"], *BAND)[ok]
@@ -189,7 +226,7 @@ class WobbleWatch:
         if not self.active and self.above_since is not None and t - self.above_since >= ON_HOLD_S:
           self.active, self.episode_amps, self.kinds = True, [], [m["kind"]]
           self.kind = self._episode_kind()
-          self._event(t, "start", kind=m["kind"], amp=round(self.amp, 3), kph=round(self.kph, 0), ratio=round(self.ratio, 2))
+          self._event(t, "start", kind=m["kind"], amp=round(self.amp, 3), kph=round(self.kph, 0), ratio=None if self.ratio is None else round(self.ratio, 2))
           self.last_tick = t
         elif self.active and self.below_since is not None and t - self.below_since >= OFF_HOLD_S:
           self.active = False
@@ -204,7 +241,7 @@ class WobbleWatch:
             self.last_tick = t
             try:
               self.log("wobble", wobble_event="tick", kind=self.kind, amp=round(self.amp, 3), kph=round(self.kph, 0),
-                       ratio=round(self.ratio, 2))
+                       ratio=None if self.ratio is None else round(self.ratio, 2))
             except Exception:
               pass
       self._trial_step(t, d)
@@ -215,7 +252,10 @@ class WobbleWatch:
 
   def _episode_kind(self) -> str:
     """One window flipping to "steer" must not decide the fix: "steer" needs KIND_NEED of the newest KIND_N windows."""
-    return "steer" if len(self.kinds) >= KIND_NEED and self.kinds[-KIND_N:].count("steer") >= KIND_NEED else "lane"
+    last = self.kinds[-KIND_N:]
+    if last and last.count("fight") * 2 > len(last):
+      return "fight"
+    return "steer" if len(self.kinds) >= KIND_NEED and last.count("steer") >= KIND_NEED else "lane"
 
   def _suggest(self, t: float) -> None:
     if self.trial is not None or t < self.cooldown_until:
@@ -246,7 +286,7 @@ class WobbleWatch:
       return
     # only the newest STEP_S of the window is new; measure the whole window, count the new valid part
     m = measure(d, v_min=SUGGEST_V)
-    if m.get("amp") is None:
+    if m.get("amp") is None or m.get("kind") == "fight":  # a trial is judged hands off only
       tr["last_t"] = t
       return
     # valid share of the window (the filter edges excluded) times the time since the last step
