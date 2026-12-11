@@ -65,6 +65,9 @@ class BaseModelAdapter:
     self.nv12_info = get_nv12_info(cam_w, cam_h)
     self.is_native = False
 
+  def commit_state(self) -> None:
+    """Advance the model's recurrent state after a successful inference (no-op for models without one)."""
+
   def _init_common(self):
     self._desire_key = next((key for key in getattr(self, 'numpy_inputs', {}) if key.startswith('desire')), 'desire')
     self._road_key = next((key for key in getattr(self, '_vision_input_names', []) if 'big' not in key), 'img')
@@ -206,10 +209,9 @@ class NativeTinygradAdapter(BaseModelAdapter):
                          for name, shape in ({'tfm': (2, 3, 3)} | shapes).items()}
     self.frames = self.packed_input[offsets['frames']:].reshape(2, -1)
 
+    # next_state_* get buffers of their own (not views of the state inputs): the model would overwrite state it is
+    # still reading and lose queue rows (upstream #39534). commit_state() swaps them in after a good inference.
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in self.jits['output_specs'].items()}
-    for name, next_name in self.state_pairs.items():
-      state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
 
   def copy_frames(self, bufs):
     for i, key in enumerate(self._vision_input_names):
@@ -235,6 +237,10 @@ class NativeTinygradAdapter(BaseModelAdapter):
     if self.frame_resize is not None:  # warmup frames go through copy_frames, so they must be camera-sized
       dummy_frames = {k: np.zeros(self.frame_resize.source_copy_size, dtype=np.uint8) for k in dummy_frames}
     return dummy_frames, transforms, dummy_inputs
+
+  def commit_state(self) -> None:
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
 
   def reset_warmup_buffers(self) -> None:
     self.packed_input[:] = 0
