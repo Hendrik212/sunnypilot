@@ -87,6 +87,14 @@ HIGHWAY_FRICTION_SCALE_RANGE = (0.0, 1.5)
 def highway_friction_scale(v_ego: float, scale: float) -> float:
   return float(np.interp(v_ego, HIGHWAY_FRICTION_FADE, [1.0, scale]))
 
+# Live LatHighwayFrictionLpHz (default 0.0 = off, bit for bit) low-passes the ERROR that the friction
+# term sees, faded in over HIGHWAY_FRICTION_FADE. Route 2f8 (2026-12-16, >=72 km/h, hands off): near
+# the centre the friction term acts as high-gain feedback on the measured steering angle: it is the
+# 0.8-4 Hz command part most tied to the wheel (corr 0.45), and friction 0.75/1.0 raised it 40-55 %
+# and the motor reversals 1.0 -> 1.2-1.55/s (felt as twitching). Its 0.2-0.8 Hz part barely touches
+# the slow wobble (corr 0.07), so filtering only the fast part keeps the friction help on slow moves.
+HIGHWAY_FRICTION_LP_RANGE = (0.0, 5.0)  # Hz; 0 = off
+
 # Live LatHighwayBendGain (default 1.0 = unchanged) trims the output torque in highway bends.
 # Routes 2a7-2ab + 2e3 (2026-11-28..12-10, >=70 km/h, hands off, 0.25-0.8 Hz): lateral accel per
 # unit torque command rises with the bend load, 1.42-1.64 below |des la| 0.2 -> 2.0 above 0.35
@@ -214,11 +222,29 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
     lo, hi = HIGHWAY_FRICTION_SCALE_RANGE
     self.highway_friction_scale = min(max(fs, lo), hi) if math.isfinite(fs) else 1.0
     try:
+      flp = float(params.get("LatHighwayFrictionLpHz", return_default=True))
+    except Exception:  # TypeError/ValueError, or UnknownKeyName on a stale params build: off
+      flp = 0.0
+    lo, hi = HIGHWAY_FRICTION_LP_RANGE
+    self.highway_friction_lp_hz = min(max(flp, lo), hi) if math.isfinite(flp) else 0.0
+    try:
       bg = float(params.get("LatHighwayBendGain", return_default=True))
     except Exception:  # TypeError/ValueError, or UnknownKeyName on a stale params build: off
       bg = 1.0
     lo, hi = HIGHWAY_BEND_GAIN_RANGE
     self.highway_bend_gain = min(max(bg, lo), hi) if math.isfinite(bg) else 1.0
+
+  def _friction_error(self, error: float, v_ego: float) -> float:
+    """Error fed to the friction term: low-passed at highway speed when LatHighwayFrictionLpHz > 0.
+    The filter steps every active frame so switching it on starts from a primed state."""
+    hz = self.highway_friction_lp_hz
+    if hz > 0.0:
+      self.friction_error_filter.update_alpha(1.0 / (2.0 * math.pi * hz))
+    filtered = self.friction_error_filter.update(error)
+    if hz <= 0.0:
+      return error
+    w = float(np.interp(v_ego, HIGHWAY_FRICTION_FADE, [0.0, 1.0]))
+    return error + w * (filtered - error)
 
   def _apply_kp_scale(self, ctl) -> None:
     if self.highway_kp_scale != self._kp_scale_applied:
@@ -294,6 +320,8 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
     self.ripple_notch_q = rn.RIPPLE_NOTCH_Q
     self.highway_kp_scale = self._kp_scale_applied = 1.0
     self.highway_friction_scale = 1.0
+    self.highway_friction_lp_hz = 0.0
+    self.friction_error_filter = FirstOrderFilter(0.0, 1.0, ctl.dt)
     self.highway_bend_gain = 1.0
     # The controller owns the StarPilot baseline rather than inheriting it from CP. CP is
     # written once at fingerprint time, so on a live switch from upstream it still holds the
@@ -349,6 +377,7 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
     self.jerk_filter.x = 0.0
     self.prev_desired_lateral_accel = desired_curvature * CS.vEgo ** 2
     self.directional_taper_filter.x = 1.0
+    self.friction_error_filter.x = 0.0
     # StarPilot primes previous_measurement with the live measurement, not zero, and resets
     # the PID every inactive frame so a re-engage never starts from a wound integrator.
     ctl.previous_measurement = measurement
@@ -454,7 +483,8 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
       CS.vEgo, setpoint, i6.IONIQ_6_FRICTION_JERK_DEADZONE)
     friction_jerk = math.copysign(max(abs(desired_lateral_jerk) - friction_jerk_deadzone, 0.0),
                                   desired_lateral_jerk)
-    ff += friction_scale * get_friction(error_with_lsf + JERK_GAIN * friction_jerk,
+    friction_error = self._friction_error(error_with_lsf, CS.vEgo)
+    ff += friction_scale * get_friction(friction_error + JERK_GAIN * friction_jerk,
                                         lateral_accel_deadzone, friction_threshold, ctl.torque_params)
 
     # --- PID + output ---

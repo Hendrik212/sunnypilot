@@ -384,7 +384,7 @@ class TestLateralTuneProfiles(OpenpilotTestCase):
 
       def get(self, key, return_default=False):
         assert key in ("LatAccelFactorCap", "SteerHeadroomCan", "IoniqHighwayCenterDamping", "RippleNotchQ", "LatHighwayKpScale",
-                       "LatHighwayFrictionScale")
+                       "LatHighwayFrictionScale", "LatHighwayFrictionLpHz", "LatHighwayBendGain")
         return self.v
 
     from opendbc.sunnypilot.car.hyundai.lateral_limits import DEFAULT_HEADROOM_CAN
@@ -411,6 +411,22 @@ class TestLateralTuneProfiles(OpenpilotTestCase):
     for v in (0.0, 10.0, 30.0):
       ctl.profile._apply_speed_scheduled_factor(ctl, v)
       assert np.isclose(ctl.torque_params.latAccelFactor, lat_accel_factor_for_speed(v, base), rtol=1e-3), v
+
+  def test_friction_error_lowpass_default_off_and_highway_only(self):
+    ctl, _, _ = _make_controller(HYUNDAI.HYUNDAI_IONIQ_6, starpilot=True)
+    prof = ctl.profile
+    rng = np.random.default_rng(0)
+    errs = rng.normal(0.0, 0.05, 500)
+    # default: the error passes through unchanged at every speed
+    assert prof.highway_friction_lp_hz == 0.0
+    for v in (10.0, 25.0):
+      assert all(prof._friction_error(e, v) == e for e in errs)
+    # on: highway output is the low-passed error (smaller fast content), city speed untouched
+    prof.highway_friction_lp_hz = 1.5
+    prof.friction_error_filter.x = 0.0
+    hw = np.array([prof._friction_error(e, 25.0) for e in errs])
+    assert hw.std() < 0.5 * errs.std()
+    assert all(prof._friction_error(e, 10.0) == e for e in errs)
 
   def test_low_speed_reset_threshold_is_not_degenerate(self):
     """Was min(max(minSteerSpeed, 0.3), 0.0447), which is the constant 0.0447 for every
