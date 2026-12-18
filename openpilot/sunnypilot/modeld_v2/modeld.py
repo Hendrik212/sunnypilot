@@ -45,6 +45,7 @@ from openpilot.sunnypilot.modeld_v2.constants import ModelConstants, Plan
 from openpilot.sunnypilot.modeld_v2.meta_helper import load_meta_constants
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper, LaneCentreCameraOffset, LANE_CENTRE_STALE_S
 from openpilot.sunnypilot.modeld_v2.yaw_rate_blend import YAW_RATE_BLEND_MAX, yaw_rate_blend_correction
+from openpilot.sunnypilot.modeld_v2.lat_lookahead import clamp_lat_lookahead, lat_lookahead_extra
 from openpilot.sunnypilot.modeld_v2.crawl_deadband import CRAWL_DEADBAND_MAX, crawl_deadband
 from openpilot.sunnypilot.modeld_v2.split_path import LOW_HZ_MAX, SPLIT_HZ_MAX, SplitPath
 from openpilot.sunnypilot.modeld_v2.bend_trim import GAIN_MAX as BEND_TRIM_GAIN_MAX, BendTrim
@@ -134,6 +135,7 @@ class ModelState(ModelStateBase):
     self.MIN_LAT_CONTROL_SPEED = 0.3
     self.PLANPLUS_CONTROL: float = 1.0
     self.YAW_RATE_BLEND: float = 0.0  # ModelYawRateBlend param, see yaw_rate_blend.py
+    self.LAT_LOOKAHEAD: float = 0.0  # ModelLatLookahead param, see lat_lookahead.py
     self.CRAWL_LAT_DEADBAND: float = 0.04  # ModelCrawlLatDeadband param, see crawl_deadband.py
     self.SPLIT_PATH_HZ: float = 0.0  # LatSplitPathHz param, see split_path.py
     self.SPLIT_PATH_LOW_HZ: float = 0.15  # LatSplitPathLowHz param
@@ -498,6 +500,7 @@ def main(demo=False):
       except (TypeError, ValueError):
         blend = 0.0
       model.YAW_RATE_BLEND = min(max(blend, 0.0), YAW_RATE_BLEND_MAX) if np.isfinite(blend) else 0.0
+      model.LAT_LOOKAHEAD = clamp_lat_lookahead(params.get("ModelLatLookahead", return_default=True))
       try:
         crawl = float(params.get("ModelCrawlLatDeadband", return_default=True))
       except (TypeError, ValueError):
@@ -525,7 +528,7 @@ def main(demo=False):
       model.BEND_TRIM_DROPOUT = bool(np.isfinite(trim_dropout) and trim_dropout >= 0.5)
       camera_offset_helper.load_offset(params)
       blendful_enabled = params.get_bool("Blendful")
-    lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS
+    lat_delay = model.lat_delay + model.LAT_SMOOTH_SECONDS + lat_lookahead_extra(model.LAT_LOOKAHEAD, v_ego)
     if sm.updated["lateralTuneStateSP"]:
       lane_centre_seen_t = time.monotonic()
     lane_centre = lane_centre_offset.update(sm["lateralTuneStateSP"].laneCentreCameraOffset,

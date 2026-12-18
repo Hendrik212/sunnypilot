@@ -47,6 +47,7 @@ WHITELIST: dict[str, tuple[float, float]] = {
   "IoniqHighwayCenterDamping": (0.0, 0.2),
   "RippleNotchQ": (0.0, 8.0),
   "ModelYawRateBlend": (0.0, 0.7),
+  "ModelLatLookahead": (0.0, 0.3),
   "LatHighwayKpScale": (0.3, 1.0),
   "LatHighwayFrictionScale": (0.0, 1.5),  # 1.0 = unchanged; friction term above 60-72 km/h (ioniq6_starpilot.py)
   "LatHighwayFrictionLpHz": (0.0, 5.0),  # 0 = off; low-pass (Hz) on the error the friction term sees, above 60-72 km/h (ioniq6_starpilot.py)

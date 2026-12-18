@@ -308,6 +308,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"IoniqHighwayCenterDamping", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"RippleNotchQ", {PERSISTENT | BACKUP, FLOAT, "2.0"}},
     {"ModelYawRateBlend", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
+    {"ModelLatLookahead", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"LagdMaxDelay", {PERSISTENT | BACKUP, FLOAT, "0.50"}},
     {"LiveProbe", {PERSISTENT, BOOL, "0"}},
     {"MaxLateralAccel", {PERSISTENT | BACKUP, FLOAT, "3.0"}},
