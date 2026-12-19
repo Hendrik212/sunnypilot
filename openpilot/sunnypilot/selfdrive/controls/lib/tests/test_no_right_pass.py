@@ -33,10 +33,15 @@ def test_left_lane_lead_needs_our_left_line_and_falls_back_on_width():
 
 def test_cap_speed():
   v = 100 * CV.KPH_TO_MS
-  assert nrp.cap_speed(30, nrp.D_MIN, v) == pytest.approx(v)
-  assert nrp.cap_speed(30, nrp.D_MIN + 50, v) == pytest.approx(v + np.sqrt(2 * nrp.A_PLAN * 50))
+  g = nrp.hold_gap(v)
+  assert g == pytest.approx(v * nrp.T_GAP)  # 1 s at 100 km/h = 27.8 m
+  assert nrp.cap_speed(30, g, v) == pytest.approx(v)
+  assert nrp.cap_speed(30, g + 50, v) == pytest.approx(v + np.sqrt(2 * nrp.A_PLAN * 50))
+  assert nrp.cap_speed(30, g + 50, v, t_gap=2.0) < nrp.cap_speed(30, g + 50, v)
   slow = 40 * CV.KPH_TO_MS  # crawling left lane: +20 km/h allowed
-  assert nrp.cap_speed(30, nrp.D_MIN, slow) == pytest.approx(slow + 20 * CV.KPH_TO_MS)
+  assert nrp.hold_gap(slow) == pytest.approx(slow * nrp.T_GAP)  # 11.1 m
+  assert nrp.cap_speed(30, nrp.hold_gap(slow), slow) == pytest.approx(slow + 20 * CV.KPH_TO_MS)
+  assert nrp.hold_gap(5.0) == nrp.D_MIN
 
 
 def _cs(**kw):
@@ -46,7 +51,7 @@ def _cs(**kw):
 def test_controller_gating():
   c = nrp.NoRightPass(0.05)
   c._read_params = lambda: None
-  lead = NS(present=True, dRel=nrp.D_MIN, vLead=25.0)
+  lead = NS(present=True, dRel=nrp.hold_gap(25.0), vLead=25.0)
   v_cruise = 35.0
   assert c.update(_cs(), lead, 30.0, v_cruise) == v_cruise      # off by default
   c.enabled = True
