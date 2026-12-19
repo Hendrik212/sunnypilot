@@ -15,6 +15,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAle
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
+from openpilot.sunnypilot.selfdrive.controls.lib.no_right_pass import NoRightPass
+from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.models.helpers import get_active_bundle
 
@@ -43,6 +45,7 @@ class LongitudinalPlannerSP:
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.corner_speed_warning = CornerSpeedWarning()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
+    self.no_right_pass = NoRightPass(DT_MDL)
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -66,8 +69,12 @@ class LongitudinalPlannerSP:
     self.sla.update(long_enabled, long_override, v_ego, a_ego, v_cruise_cluster, self.resolver.speed_limit,
                     self.resolver.speed_limit_final_last, has_speed_limit, self.resolver.distance, self.events_sp)
 
+    left_lead = sm['radarWallsSP'].leftLead if sm.seen.get('radarWallsSP', False) else None
+    nrp_v = self.no_right_pass.update(CS, left_lead, v_ego, v_cruise) if self.openpilot_longitudinal else v_cruise
+
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
+      LongitudinalPlanSource.noRightPass: (nrp_v, a_ego),
       LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),

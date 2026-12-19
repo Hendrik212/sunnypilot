@@ -53,6 +53,9 @@ WHITELIST: dict[str, tuple[float, float]] = {
   "LatHighwayFrictionLpHz": (0.0, 5.0),  # 0 = off; low-pass (Hz) on the error the friction term sees, above 60-72 km/h (ioniq6_starpilot.py)
   "LatHighwayBendGain": (0.5, 1.0),  # 1.0 = unchanged; output trim in highway bends above 72-90 km/h (ioniq6_starpilot.py)
   "LatHighwayBendFadeKmh": (40.0, 72.0),  # where the bend gain speed fade starts (18 km/h wide); 72 = unchanged
+  "RadarLeadYGate": (0.0, 3.0),  # radard: lateral gate (m) for matching a radar track to the model lead above 50 km/h; 0 = off
+  "RadarTrackReset": (0.0, 1.0),  # radard: 1 = restart a track when its id jumps to another object (Ioniq 6 radar reuses ids); 0 = off
+  "NoRightPass": (0.0, 1.0),  # planner: 1 = do not pass a car in the left lane on the right (EU); 0 = off
   "ModelCrawlLatDeadband": (0.0, 0.1),
   "LatBendTrimGain": (0.0, 1.5),  # 0 = off; 1.0 = replay setting (bend_trim.py)
   "LatBendTrimDropout": (0.0, 1.0),  # 0 = off; 1 = trim through line dropouts (single line + 1.5 s hold)

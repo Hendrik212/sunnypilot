@@ -17,6 +17,7 @@ from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 from openpilot.sunnypilot.selfdrive.controls.lib.radar_walls import WallTracker, fill_wall, path_curvature
+from openpilot.sunnypilot.selfdrive.controls.lib.no_right_pass import left_lane_lead
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -115,8 +116,32 @@ def laplacian_pdf(x: float, mu: float, b: float):
   return math.exp(-abs(x-mu)/b)
 
 
-def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
+# Live RadarLeadYGate (m, 0 = off = upstream): at highway speed a radar track only counts as the model's lead
+# when its lateral position is within this many metres of the model's. Upstream matches on a d/y/v likelihood
+# whose y width is the model's yStd (1-2 m at 100 m), so after a cut-out the vision lead got matched to a
+# slower car in the next lane (route 2f8 seg 97: track at yRel -2.0 vs vision -0.6, vRel -5, braked -0.5).
+RADAR_LEAD_Y_GATE_MAX = 3.0
+# Live RadarTrackReset (0 = off = upstream, 1 = on): restart a track's Kalman state when its measurement jumps
+# further than a real object can move in one radar cycle. The Ioniq 6 radar reuses track ids for different
+# objects (route 2f8 seg 72: id 65799 flips between a car at 132 m / y -6 and the lead at 100 m; 65563 between
+# the lead and oncoming traffic at -64 m/s), which merged them into one track with aLeadK -30 m/s^2 and an
+# MPC brake to -1.3 m/s^2 at 107 km/h after the old lead had left the lane.
+TRACK_JUMP_D = 6.0    # m
+TRACK_JUMP_Y = 2.5    # m
+TRACK_JUMP_V = 5.0    # m/s
+
+
+def track_jumped(track: "Track", d_rel: float, y_rel: float, v_rel: float) -> bool:
+  return abs(d_rel - track.dRel) > TRACK_JUMP_D or abs(y_rel - track.yRel) > TRACK_JUMP_Y or abs(v_rel - track.vRel) > TRACK_JUMP_V
+RADAR_LEAD_Y_GATE_MIN_V = 50 / 3.6  # m/s; below this (city, tight turns) the gate is off
+
+
+def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track], y_gate: float = 0.0):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
+  if y_gate > 0.0 and v_ego > RADAR_LEAD_Y_GATE_MIN_V:
+    tracks = {k: c for k, c in tracks.items() if abs(c.yRel + lead.y[0]) < y_gate}
+    if not tracks:
+      return None
 
   def prob(c):
     prob_d = laplacian_pdf(c.dRel, offset_vision_dist, lead.xStd[0])
@@ -157,10 +182,10 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
-             low_speed_override: bool = True) -> dict[str, Any]:
+             low_speed_override: bool = True, y_gate: float = 0.0) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
-    track = match_vision_to_track(v_ego, lead_msg, tracks)
+    track = match_vision_to_track(v_ego, lead_msg, tracks, y_gate)
   else:
     track = None
 
@@ -211,11 +236,30 @@ class RadarD:
     # side walls from the stationary points, for dynamic lane centering's clearance guard
     self.wall_tracker = WallTracker()
     self.walls = (None, None)
+    self.left_lead = None
 
     self.ready = False
+    self.params = Params()
+    self.y_gate = 0.0
+    self.track_reset = False
+    self.param_frame = 0
+
+  def _read_params(self):
+    try:
+      g = float(self.params.get("RadarLeadYGate", return_default=True))
+    except Exception:  # TypeError/ValueError, or UnknownKeyName on a stale params build: off
+      g = 0.0
+    self.y_gate = min(max(g, 0.0), RADAR_LEAD_Y_GATE_MAX) if math.isfinite(g) else 0.0
+    try:
+      self.track_reset = float(self.params.get("RadarTrackReset", return_default=True)) >= 0.5
+    except Exception:
+      self.track_reset = False
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
+    if self.param_frame % 20 == 0:
+      self._read_params()
+    self.param_frame += 1
 
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
       self.v_ego = sm['carState'].vEgo
@@ -239,9 +283,14 @@ class RadarD:
       v_lead = rpt[2] + self.v_ego_hist[0]
 
       # create the track if it doesn't exist or it's a new track
-      if ids not in self.tracks:
+      if ids not in self.tracks or (self.track_reset and track_jumped(self.tracks[ids], rpt[0], rpt[1], rpt[2])):
         self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
+
+    try:
+      self.left_lead = left_lane_lead(self.tracks.values(), sm['modelV2'], self.v_ego)
+    except Exception:
+      self.left_lead = None
 
     # *** publish radarState ***
     self.radar_state_valid = sm.all_checks()
@@ -264,9 +313,9 @@ class RadarD:
           self.lead_prob_filters[i].update(lead_prob)
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                                          self.CP, self.CP_SP, low_speed_override=True)
+                                          self.CP, self.CP_SP, low_speed_override=True, y_gate=self.y_gate)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
-                                          self.CP, self.CP_SP, low_speed_override=False)
+                                          self.CP, self.CP_SP, low_speed_override=False, y_gate=self.y_gate)
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -280,6 +329,13 @@ class RadarD:
     walls_msg.valid = self.radar_state_valid
     fill_wall(walls_msg.radarWallsSP.left, self.walls[0])
     fill_wall(walls_msg.radarWallsSP.right, self.walls[1])
+    if self.left_lead is not None:
+      ll = walls_msg.radarWallsSP.leftLead
+      ll.present = True
+      ll.dRel = float(self.left_lead.dRel)
+      ll.yRel = float(self.left_lead.yRel)
+      ll.vLead = float(self.left_lead.vLeadK)
+      ll.trackId = int(self.left_lead.identifier)
     pm.send("radarWallsSP", walls_msg)
 
 

@@ -307,6 +307,7 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     sccVision @1;
     sccMap @2;
     speedLimitAssist @3;
+    noRightPass @4;
   }
 
   struct E2eAlerts {
@@ -581,6 +582,15 @@ struct GpsLocationSP @0x9ccdc8676701b412 {
 struct RadarWallsSP @0xc2243c65e0340384 {
   left @0 :Wall;
   right @1 :Wall;
+  leftLead @2 :SideLead;  # nearest radar track ahead in the lane left of ours (no_right_pass.py)
+
+  struct SideLead {
+    present @0 :Bool;
+    dRel @1 :Float32;
+    yRel @2 :Float32;
+    vLead @3 :Float32;
+    trackId @4 :Int32;
+  }
 
   struct Wall {
     valid @0 :Bool;
