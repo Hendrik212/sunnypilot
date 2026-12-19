@@ -384,7 +384,7 @@ class TestLateralTuneProfiles(OpenpilotTestCase):
 
       def get(self, key, return_default=False):
         assert key in ("LatAccelFactorCap", "SteerHeadroomCan", "IoniqHighwayCenterDamping", "RippleNotchQ", "LatHighwayKpScale",
-                       "LatHighwayFrictionScale", "LatHighwayFrictionLpHz", "LatHighwayBendGain")
+                       "LatHighwayFrictionScale", "LatHighwayFrictionLpHz", "LatHighwayBendGain", "LatHighwayBendFadeKmh")
         return self.v
 
     from opendbc.sunnypilot.car.hyundai.lateral_limits import DEFAULT_HEADROOM_CAN
@@ -1061,3 +1061,14 @@ def test_highway_bend_gain_is_a_clamped_live_param_and_only_acts_in_highway_bend
   assert abs(out(0.8, 30.0, 0.0007)) < abs(out(1.0, 30.0, 0.0007))
   assert out(0.8, 12.0, 0.004) == pytest.approx(out(1.0, 12.0, 0.004), abs=1e-9)
   assert out(0.8, 30.0, 0.0) == pytest.approx(out(1.0, 30.0, 0.0), abs=1e-9)
+
+
+def test_highway_bend_fade_kmh_default_unchanged_and_lower_start():
+  from openpilot.sunnypilot.selfdrive.controls.lib.lateral_tunes.ioniq6_starpilot import highway_bend_gain_scale
+  for v in (15.0, 20.0, 21.0, 22.2, 24.0, 25.0, 30.0):
+    assert highway_bend_gain_scale(v, 0.6, 0.7) == highway_bend_gain_scale(v, 0.6, 0.7, 72.0)
+  assert highway_bend_gain_scale(80 / 3.6, 0.6, 0.7) == pytest.approx(1.0 - 0.3 * 8 / 18)
+  assert highway_bend_gain_scale(80 / 3.6, 0.6, 0.7, 55.0) == pytest.approx(0.7)   # full from 73 km/h
+  assert highway_bend_gain_scale(64 / 3.6, 0.6, 0.7, 55.0) == pytest.approx(0.85)  # halfway
+  assert highway_bend_gain_scale(50 / 3.6, 0.6, 0.7, 55.0) == 1.0
+  assert highway_bend_gain_scale(80 / 3.6, 0.6, 1.0, 55.0) == 1.0                  # gain 1.0: off

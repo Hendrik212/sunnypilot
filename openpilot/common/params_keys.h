@@ -294,6 +294,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LatHighwayFrictionScale", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     {"LatHighwayFrictionLpHz", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"LatHighwayBendGain", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
+    {"LatHighwayBendFadeKmh", {PERSISTENT | BACKUP, FLOAT, "72.0"}},
     {"LatBendTrimGain", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"LatBendTrimDropout", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"LatCornerSpeedWarnAccel", {PERSISTENT | BACKUP, FLOAT, "0.0"}},

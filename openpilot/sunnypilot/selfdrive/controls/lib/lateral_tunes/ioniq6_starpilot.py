@@ -104,12 +104,18 @@ HIGHWAY_FRICTION_LP_RANGE = (0.0, 5.0)  # Hz; 0 = off
 # HIGHWAY_KP_FADE on speed, so straights and city/country roads are bit-identical.
 HIGHWAY_BEND_LA = (0.15, 0.45)  # m/s^2, |setpoint|
 HIGHWAY_BEND_GAIN_RANGE = (0.5, 1.0)
+# Live LatHighwayBendFadeKmh: where the speed fade of the bend gain starts (default 72 = HIGHWAY_KP_FADE,
+# unchanged); the fade stays 18 km/h wide. Dec 19 drive (Scarab, 75-85 km/h): bend wobble persisted with
+# gain 0.7 because at 80 km/h the fade only applied 44 % of it. 55 -> full from 73 km/h.
+HIGHWAY_BEND_FADE_KMH_RANGE = (40.0, 72.0)
+HIGHWAY_BEND_FADE_WIDTH_KMH = 18.0
 
 
-def highway_bend_gain_scale(v_ego: float, setpoint: float, gain: float) -> float:
+def highway_bend_gain_scale(v_ego: float, setpoint: float, gain: float, fade_start_kmh: float = 72.0) -> float:
   if gain == 1.0:
     return 1.0
-  speed_w = float(np.interp(v_ego, HIGHWAY_KP_FADE, [0.0, 1.0]))
+  lo = fade_start_kmh / 3.6
+  speed_w = float(np.interp(v_ego, (lo, lo + HIGHWAY_BEND_FADE_WIDTH_KMH / 3.6), [0.0, 1.0]))
   bend_w = float(np.interp(abs(setpoint), HIGHWAY_BEND_LA, [0.0, 1.0]))
   return 1.0 + (gain - 1.0) * speed_w * bend_w
 
@@ -233,6 +239,12 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
       bg = 1.0
     lo, hi = HIGHWAY_BEND_GAIN_RANGE
     self.highway_bend_gain = min(max(bg, lo), hi) if math.isfinite(bg) else 1.0
+    try:
+      bf = float(params.get("LatHighwayBendFadeKmh", return_default=True))
+    except Exception:  # TypeError/ValueError, or UnknownKeyName on a stale params build: unchanged
+      bf = 72.0
+    lo, hi = HIGHWAY_BEND_FADE_KMH_RANGE
+    self.highway_bend_fade_kmh = min(max(bf, lo), hi) if math.isfinite(bf) else 72.0
 
   def _friction_error(self, error: float, v_ego: float) -> float:
     """Error fed to the friction term: low-passed at highway speed when LatHighwayFrictionLpHz > 0.
@@ -323,6 +335,7 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
     self.highway_friction_lp_hz = 0.0
     self.friction_error_filter = FirstOrderFilter(0.0, 1.0, ctl.dt)
     self.highway_bend_gain = 1.0
+    self.highway_bend_fade_kmh = 72.0
     # The controller owns the StarPilot baseline rather than inheriting it from CP. CP is
     # written once at fingerprint time, so on a live switch from upstream it still holds the
     # UPSTREAM factor -- multiplying that by 1.22 would give a gain that is neither tune.
@@ -512,7 +525,7 @@ class Ioniq6StarPilotProfile(LateralTuneProfile):
     output_torque *= i6.get_ioniq_6_highway_transition_output_taper_scale(setpoint, desired_lateral_jerk, CS.vEgo)
     output_torque *= i6.get_ioniq_6_highway_center_damping_scale(setpoint, future_desired_lateral_accel, CS.vEgo,
                                                                self.highway_center_damping)
-    output_torque *= highway_bend_gain_scale(CS.vEgo, setpoint, self.highway_bend_gain)
+    output_torque *= highway_bend_gain_scale(CS.vEgo, setpoint, self.highway_bend_gain, self.highway_bend_fade_kmh)
 
     # The extension is a passthrough here (jerk-aware + NNLC off), but call it for parity
     # with the upstream path and so the jerk/NN telemetry fields stay populated.
