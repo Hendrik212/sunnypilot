@@ -296,6 +296,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LatHighwayBendGain", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
     {"LatHighwayBendFadeKmh", {PERSISTENT | BACKUP, FLOAT, "72.0"}},
     {"RadarLeadYGate", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
+    {"LeadPathGate", {PERSISTENT | BACKUP, FLOAT, "2.5"}},
     {"RadarTrackReset", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"NoRightPass", {PERSISTENT | BACKUP, FLOAT, "0.0"}},
     {"NoRightPassGap", {PERSISTENT | BACKUP, FLOAT, "1.0"}},

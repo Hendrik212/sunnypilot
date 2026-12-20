@@ -55,6 +55,7 @@ WHITELIST: dict[str, tuple[float, float]] = {
   "LatHighwayBendFadeKmh": (40.0, 72.0),  # where the bend gain speed fade starts (18 km/h wide); 72 = unchanged
   "RadarLeadYGate": (0.0, 3.0),  # radard: lateral gate (m) for matching a radar track to the model lead above 50 km/h; 0 = off
   "RadarTrackReset": (0.0, 1.0),  # radard: 1 = restart a track when its id jumps to another object (Ioniq 6 radar reuses ids); 0 = off
+  "LeadPathGate": (0.0, 4.0),  # m: radard drops a lead this far beside the planned path and not cutting in; 0 = off
   "NoRightPass": (0.0, 1.0),  # planner: 1 = do not pass a car in the left lane on the right (EU); 0 = off
   "NoRightPassGap": (0.5, 2.5),  # s: NoRightPass hold gap behind the left-lane car (x its speed, min 10 m)
   "ModelCrawlLatDeadband": (0.0, 0.1),

@@ -135,6 +135,26 @@ def track_jumped(track: "Track", d_rel: float, y_rel: float, v_rel: float) -> bo
   return abs(d_rel - track.dRel) > TRACK_JUMP_D or abs(y_rel - track.yRel) > TRACK_JUMP_Y or abs(v_rel - track.vRel) > TRACK_JUMP_V
 RADAR_LEAD_Y_GATE_MIN_V = 50 / 3.6  # m/s; below this (city, tight turns) the gate is off
 
+# Live LeadPathGate (m, 0 = off = upstream; default LEAD_PATH_GATE): drop a lead whose lateral distance from the
+# model's planned path, at the lead's distance, is larger than this and not shrinking. The model keeps a car
+# that turns off the road as its lead until it is far to the side, and radard's lead-prob filter holds it
+# longer (route 30d seg 1, Dec 20: car turning right, vision lead at 5.7 m right of the path, MPC -1.2 m/s^2
+# at 38 km/h). Measured against the path, not the car axis, so a lead ahead in a bend still counts. A lead whose
+# offset is shrinking (cutting in) is kept, and the gate is off at standstill speeds.
+LEAD_PATH_GATE = 2.5         # m: ~half a lane + half a car width beyond the path
+LEAD_PATH_GATE_MAX = 4.0
+LEAD_PATH_APPROACH = 0.3     # m: offset this far below its 0.5 s average = moving toward the path
+LEAD_PATH_TAU = 0.5          # s
+
+
+def lead_path_offset(lead: dict[str, Any], model_v2) -> float | None:
+  """Lateral distance (m) of a lead from the model's planned path at the lead's distance, or None."""
+  pos = model_v2.position
+  if not lead.get('present', False) or len(pos.x) < 2:
+    return None
+  x = lead['dRel'] + RADAR_TO_CAMERA
+  return abs(-lead['yRel'] - float(np.interp(x, pos.x, pos.y)))
+
 
 def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track], y_gate: float = 0.0):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
@@ -242,6 +262,10 @@ class RadarD:
     self.params = Params()
     self.y_gate = 0.0
     self.track_reset = False
+    self.path_gate = LEAD_PATH_GATE
+    self.path_off = [FirstOrderFilter(0.0, LEAD_PATH_TAU, DT_MDL) for _ in range(2)]
+    self.path_d = [None, None]
+    self.path_gated = [False, False]
     self.param_frame = 0
 
   def _read_params(self):
@@ -254,6 +278,36 @@ class RadarD:
       self.track_reset = float(self.params.get("RadarTrackReset", return_default=True)) >= 0.5
     except Exception:
       self.track_reset = False
+    try:
+      g = float(self.params.get("LeadPathGate", return_default=True))
+      self.path_gate = min(max(g, 0.0), LEAD_PATH_GATE_MAX) if math.isfinite(g) else LEAD_PATH_GATE
+    except Exception:
+      self.path_gate = LEAD_PATH_GATE
+
+  def _gate_lead(self, i: int, lead: dict[str, Any], model_v2, vision: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Drop the lead if it is off the planned path and not moving toward it (LeadPathGate). A gated radar match
+    falls back to the model's own lead when that one is on the path (a bad match to a roadside object)."""
+    lead = self._gate_one(i, lead, model_v2)
+    if self.path_gated[i] and vision is not None:
+      v_off = lead_path_offset(vision, model_v2)
+      if v_off is not None and v_off <= self.path_gate:
+        return vision
+    return lead
+
+  def _gate_one(self, i: int, lead: dict[str, Any], model_v2) -> dict[str, Any]:
+    off = lead_path_offset(lead, model_v2)
+    f = self.path_off[i]
+    if off is None:
+      self.path_d[i] = None
+      self.path_gated[i] = False
+      return lead
+    if self.path_d[i] is None or abs(lead['dRel'] - self.path_d[i]) > 5.0:
+      f.x = off  # new object: no history
+    approaching = off < f.x - LEAD_PATH_APPROACH
+    f.update(off)
+    self.path_d[i] = lead['dRel']
+    self.path_gated[i] = self.path_gate > 0.0 and self.v_ego > V_EGO_STATIONARY and off > self.path_gate and not approaching
+    return {'present': False} if self.path_gated[i] else lead
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -312,10 +366,16 @@ class RadarD:
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
-      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                                          self.CP, self.CP_SP, low_speed_override=True, y_gate=self.y_gate)
-      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
-                                          self.CP, self.CP_SP, low_speed_override=False, y_gate=self.y_gate)
+      lead_one = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
+                          self.CP, self.CP_SP, low_speed_override=True, y_gate=self.y_gate)
+      lead_two = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
+                          self.CP, self.CP_SP, low_speed_override=False, y_gate=self.y_gate)
+      # model-only versions of radar-matched leads, the fallback when the radar match is off the path
+      vis = [get_RadarState_from_vision(leads_v3[i], self.v_ego, model_v_ego, self.lead_prob_filters[i].x)
+             if self.ready and self.lead_prob_filters[i].x > .5 and lead.get('radar', False) else None
+             for i, lead in enumerate((lead_one, lead_two))]
+      self.radar_state.leadOne = self._gate_lead(0, lead_one, sm['modelV2'], vis[0])
+      self.radar_state.leadTwo = self._gate_lead(1, lead_two, sm['modelV2'], vis[1])
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
