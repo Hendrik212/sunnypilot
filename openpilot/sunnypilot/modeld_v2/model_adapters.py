@@ -5,7 +5,6 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import codecs
-import math
 from pathlib import Path
 import pickle
 import numpy as np
@@ -21,10 +20,7 @@ from openpilot.sunnypilot.modeld_v2.frame_resize import FrameResize, SOURCE_SIZE
 from openpilot.sunnypilot.modeld_v2.stock_dependencies import (make_input_queues as stock_make_input_queues,
                                                                nv12_copy_size)
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-from tinygrad.device import Buffer
-from tinygrad.dtype import DType
 from tinygrad.tensor import Tensor
-from tinygrad.uop.ops import UOp
 
 
 def model_camera_size(cam_w: int, cam_h: int, chestnut: bool) -> tuple[int, int]:
@@ -35,11 +31,6 @@ def model_camera_size(cam_w: int, cam_h: int, chestnut: bool) -> tuple[int, int]
   if COMMA_HARDWARE and chestnut and (cam_w, cam_h) == SOURCE_SIZE and HARDWARE.get_device_type() == 'tizi':
     return TARGET_SIZE
   return cam_w, cam_h
-
-
-def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
-  view = buffer.view(math.prod(shape) * dtype.itemsize, offset).ensure_allocated()
-  return Tensor(UOp.from_buffer(view, dtype)).reshape(shape)
 
 
 class BaseModelAdapter:
@@ -259,6 +250,8 @@ class NativeTinygradAdapter(BaseModelAdapter):
         scale = TARGET_SIZE[axis] / SOURCE_SIZE[axis]
         tfm[:, axis] = scale * tfm[:, axis] + (0.5 * scale - 0.5) * tfm[:, 2]
     self.run_model(host=self.host, **self.input_queues, **self.frame_inputs, output_buffers=self.outputs)
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     return self.outputs['outputs']
 
 

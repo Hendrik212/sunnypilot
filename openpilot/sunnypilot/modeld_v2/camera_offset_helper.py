@@ -38,6 +38,7 @@ class CameraOffsetHelper:
     self.camera_offset = 0.0
     self.actual_camera_offset = 0.0
     self.applied_offset = 0.0
+    self._initialized = False
 
   @staticmethod
   def get_v_horizon(intrinsics, rpy_calib):
@@ -65,6 +66,9 @@ class CameraOffsetHelper:
       offset = 0.0
       params.put("CameraOffset", offset)
     self.set_offset(offset)
+    if not self._initialized:
+      self.actual_camera_offset = self.camera_offset
+      self._initialized = True
 
   def update(self, model_transform_main, model_transform_extra, sm, main_wide_camera, extra_offset=0.0, advance=True):
     # advance=False re-applies the offsets without stepping the static param's smoothing, which
