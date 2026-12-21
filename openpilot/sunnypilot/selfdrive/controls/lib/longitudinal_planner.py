@@ -80,7 +80,9 @@ class LongitudinalPlannerSP:
     self.sla.update(long_enabled, long_override, v_ego, a_ego, v_cruise_cluster, self.resolver.speed_limit,
                     self.resolver.speed_limit_final_last, has_speed_limit, self.resolver.distance, self.events_sp)
 
-    left_lead = sm['radarWallsSP'].leftLead if sm.seen.get('radarWallsSP', False) else None
+    # before radard's first radarWallsSP the default message has leftLead.present = False, which NoRightPass treats
+    # like no lead; plain sm['...'] keeps the planner usable with the dict the longitudinal test maneuvers pass in
+    left_lead = sm['radarWallsSP'].leftLead
     nrp_v = self.no_right_pass.update(CS, left_lead, v_ego, v_cruise) if self.openpilot_longitudinal else v_cruise
 
     targets = {

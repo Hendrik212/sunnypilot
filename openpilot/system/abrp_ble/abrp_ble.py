@@ -400,8 +400,6 @@ class ELM327Handler:
         """
         return f"{can_id} " + " ".join(f"{b:02X}" for b in payload)
 
-        return "\r\n".join(lines)
-
 
 class ABRPBLEServer:
     """BLE GATT server emulating ELM327 over Nordic UART Service."""

@@ -104,6 +104,7 @@ class Maneuver:
       'carControl': car.CarControl(),
       'carStateSP': custom.CarStateSP(),
       'liveMapDataSP': custom.LiveMapDataSP(),
+      'radarWallsSP': custom.RadarWallsSP(),
       'gpsLocation': log.GpsLocationData(),
     }
 
