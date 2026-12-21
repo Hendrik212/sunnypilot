@@ -169,9 +169,6 @@ procs = [
   PythonProcess("mqttd", "openpilot.system.mqttd.mqttd", only_offroad, enabled=not PC),
   PythonProcess("mqttd_status", "openpilot.system.mqttd.status", only_offroad, enabled=not PC),
 
-  # abrp ble (disabled - needs investigation)
-  # PythonProcess("abrp_ble", "openpilot.system.abrp_ble.abrp_ble", always_run),
-
   # debug procs
   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),

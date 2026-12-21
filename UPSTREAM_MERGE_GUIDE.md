@@ -89,7 +89,6 @@ at their old path instead of following the rest of the tree. After any merge tha
 files around, verify these still live under `openpilot/system/`:
 
 - `openpilot/system/mqttd/` — MQTT daemon (entirely custom)
-- `openpilot/system/abrp_ble/` — ABRP BLE bridge (entirely custom)
 
 (`pyextra/` stays at the true top level, not under `openpilot/` — it's a Python package
 root referenced as `from pyextra.paho...`, independent of the `openpilot.` import prefix.)
@@ -220,13 +219,12 @@ GIT_LFS_SKIP_PUSH=1 git push origin isla-master
 
 | File | Change |
 |------|--------|
-| `openpilot/system/manager/process_config.py` | MQTT + BLE processes, ubloxd/pigeond disabled |
+| `openpilot/system/manager/process_config.py` | MQTT processes (GPS selection is stock: qcomgpsd on the 3X) |
 | `openpilot/system/hardware/power_monitoring.py` | Relaxed shutdown (11V floor only) |
 | `openpilot/selfdrive/selfdrived/events.py` | steerSaturated silenced (both instances), speedTooHigh silenced |
 | `openpilot/cereal/log.capnp` | MqttPubQueue, MqttRecvQueue structs — ordinals bump every merge, see gotcha below |
 | `openpilot/cereal/services.py` | mqttPubQueue, mqttRecvQueue service entries |
 | `openpilot/system/mqttd/` | Entire directory (custom) |
-| `openpilot/system/abrp_ble/` | Entire directory (custom) |
 | `pyextra/paho/` | Bundled paho-mqtt library (stays top-level, not under `openpilot/`) |
 
 ### opendbc Submodule
