@@ -250,8 +250,8 @@ class NativeTinygradAdapter(BaseModelAdapter):
         scale = TARGET_SIZE[axis] / SOURCE_SIZE[axis]
         tfm[:, axis] = scale * tfm[:, axis] + (0.5 * scale - 0.5) * tfm[:, 2]
     self.run_model(host=self.host, **self.input_queues, **self.frame_inputs, output_buffers=self.outputs)
-    for name, next_name in self.state_pairs.items():
-      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    # NO state swap here: commit_state() does it once modeld has accepted the outputs. Upstream #2188 swaps in
+    # run() instead; keeping both (the Dec 21 2026 merge did) swaps twice per good frame and freezes the state.
     return self.outputs['outputs']
 
 
