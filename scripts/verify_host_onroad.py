@@ -23,7 +23,7 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 
 FPS = 20
-RLOG_GLOB = os.path.expanduser("~/rlog_data/*/*--2/rlog*")  # segment 2: past the boot, usually onroad
+RLOG_GLOB = "/mnt/sdc1/openpilot/rlog_data/*/*--2/rlog*"  # segment 2: past the boot, usually onroad
 # the device's onroad UI toggles: everything of ours that draws onroad is on
 CAR_TOGGLES = ("LaneCenteringOnroadPanel", "RadarTracks", "TorqueBar", "DevUIInfo")
 

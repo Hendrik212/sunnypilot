@@ -20,7 +20,7 @@ on 2026-08-24 (see "Post-mortem" below).
    was conflict-free.
 5. **On this Linux box, build and boot until UI.** `./scripts/verify_host_boot.sh`
    A cereal/schema/import crash dies here in the first seconds — the same class of bug
-   as the static comma logo on device. It then replays a real rlog from `~/rlog_data`
+   as the static comma logo on device. It then replays a real rlog from `/mnt/sdc1/openpilot/rlog_data`
    through the onroad UI with the car's toggles on (`scripts/verify_host_onroad.py`): the
    Dec 1 2026 merge shipped a UI that segfaulted on its first onroad frame, which the
    offroad boot never drew. It does not replace an engaged drive.
@@ -33,7 +33,7 @@ Linux dev box, not on this Windows machine — capnp/cereal tooling doesn't run 
 
 - Host: `192.168.1.131` (user `hendrik`) — see `ENVIRONMENT.md` for full host details.
 - openpilot checkout: `~/openpilot` (fork `Hendrik212/openpilot`, branch `isla-master`).
-- Staged rlog data: `~/rlog_data/` (segment dirs, each with `rlog`/`rlog.zst`).
+- Staged rlog data: `/mnt/sdc1/openpilot/rlog_data/` (segment dirs, each with `rlog`/`rlog.zst`). `~/rlog_data` was deleted on Dec 21 2026 (root disk full).
 
 ### Gen-2 (current): Cereal MCP server
 - `~/openpilot/tools/mcp/cereal_mcp.py` — stdio MCP server, mirrors the `tuning.xml`
