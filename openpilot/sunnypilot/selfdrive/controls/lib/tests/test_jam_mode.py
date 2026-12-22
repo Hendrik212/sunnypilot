@@ -135,13 +135,65 @@ def test_off_and_legacy_cap():
   assert d._camera_clip(1.2) == dlc.LEGACY_CAMERA_CAP
 
 
-def test_rolling_plan_bounds_the_shift():
-  d = _jam()
-  m = _model(lane_right=False)
-  _drive(d, m, 5.0, 30.0)
+def test_rolling_plan_bounds_the_shift_with_a_lane_behind_the_line():
+  d = _jam(LaneCenteringJamMode=2)
+  m = _model()  # MIDDLE: never over the line
   # rolling at 6 m/s with a plan already 0.5 m right of the lane centre: the plan's line gap limits
   m.position = _path(0.5)
-  _drive(d, m, 20.0, 6.0)
+  _drive(d, m, 25.0, 6.0)
   assert d.limit_cause == LimitCause.RIGHT_LINE
-  assert d.offset_target < 1.75 - HALF + 0.10 - 0.1
-  assert np.isfinite(d.offset_target)
+  assert d.offset_target < 1.75 - HALF - 0.1
+
+
+def _follow(d, speeds, bias, gain=0.75, dist=15.0):
+  """Closed loop: the car goes to gain * offset + bias over `dist` metres. Returns offsets, positions."""
+  y, offs, ys = 0.0, [], []
+  m = _model(lane_left=False)
+  for i, v in enumerate(speeds):
+    y += (gain * d.offset + bias - y) * v * DT_CTRL / dist
+    if i % 5 == 0:
+      c = -y - d.camera_offset
+      m.laneLines[1], m.laneLines[2] = _path(c - 1.75), _path(c + 1.75)
+      m.roadEdges[0], m.roadEdges[1] = _path(c - 3.0), _path(c + 6.0)
+    d.update(0.0, m, i % 5 == 0, True, v, True, False, False, d.camera_offset)
+    offs.append(d.offset)
+    ys.append(y)
+  return np.array(offs), np.array(ys)
+
+
+def test_shift_is_steady_when_the_jam_crosses_the_plan_speed():
+  # Dec 22: the model sat further left than the offset; every crossing of 10.8 km/h threw the
+  # offset between -0.8 and 0 m (jam target below, plan slack to the line above)
+  d = _jam()
+  _drive(d, _model(lane_left=False), 5.0, 30.0)
+  t = np.arange(0.0, 150.0, DT_CTRL)
+  offs, ys = _follow(d, 3.0 + 1.0 * np.sin(2 * np.pi * t / 20.0), bias=-0.4)
+  settled = t > 90.0
+  assert np.ptp(offs[settled]) < 0.10
+  want = -(1.75 - HALF - dlc.DEFAULT_JAM_CLEARANCE)
+  assert ys[settled] == pytest.approx(want, abs=0.08)
+
+
+def test_trim_is_frozen_at_standstill_and_while_the_driver_steers():
+  d = _jam()
+  m = _model(lane_left=False)
+  _into_jam(d, m, slow=0.0)
+  m.laneLines[1], m.laneLines[2] = _path(-1.0), _path(2.5)  # car far left of the target, camera moved with it
+  before = d.jam.trim
+  _drive(d, m, 10.0, 0.0)
+  assert d.jam.trim == before == 0.0
+  for i in range(500):
+    d.update(0.0, m, i % 5 == 0, True, 2.0, True, False, True, d.camera_offset)
+  assert d.jam.trim == 0.0
+
+
+def test_no_lines_while_driving_ends_the_shift():
+  d = _jam()
+  m = _model(lane_right=False)
+  _into_jam(d, m)
+  assert d.offset > 0.5
+  m.laneLineProbs = [0.0] * 4
+  _drive(d, m, 10.0, 0.0)
+  assert d.offset > 0.5  # standing: kept
+  _drive(d, m, 30.0, 3.0)
+  assert d.offset == pytest.approx(0.0, abs=1e-3)

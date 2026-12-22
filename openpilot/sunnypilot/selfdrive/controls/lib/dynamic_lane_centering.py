@@ -279,6 +279,10 @@ LEGACY_CAMERA_CAP = 0.50  # m, camera offset cap outside the mode (modeld's cap 
 JAM_EDGE_MARGIN = 0.15  # m, car body to the road edge, never less
 JAM_RAMP = 0.10  # m/s toward the side and back after the mode
 JAM_PLAN_MIN_SPEED = 3.0  # m/s: the plan-based guard only acts above this (a standing plan does not follow a shift)
+JAM_TRIM_DIST = 20.0  # m of driving over which a measured overshoot toward the side is taken back
+JAM_TRIM_SETTLED = 0.10  # m: the trim only grows once the applied offset is this close to its target
+JAM_LINE_TOL = 0.15  # m the plan may pass the line target by where a lane lies behind the line
+JAM_BLIND_DIST = 30.0  # m driven without any lane line, then no shift
 DEFAULT_JAM_CLEARANCE = -0.10  # m, car body to the line on the shift side (- = over it); LaneCenteringJamClearance
 JAM_CLEARANCE_RANGE = (-0.30, 0.50)
 
@@ -765,9 +769,13 @@ class JamShift:
 
   Target: lane-centre geometry (half the low-passed lane width - half the car - clearance), not
   the plan: a standing car's plan does not follow a camera shift, so offset_used + plan slack
-  would ratchet up to the cap. Above JAM_PLAN_MIN_SPEED the plan's slack to the line, the road
-  edge and radar walls bounds it as well (the plan follows a shift there). A car in the blind spot
-  on the shift side holds the offset where it is."""
+  would ratchet up to the cap. The model often sits off centre by itself (Dec 22: 0.35 m further
+  left than the offset), so `trim` (<= 0) takes back the measured overshoot past the target, per
+  metre driven: the same at every speed and frozen at standstill. Before, the plan's slack to the
+  line did that only above JAM_PLAN_MIN_SPEED and threw the offset between -0.8 and 0 m each time
+  the jam crossed 10.8 km/h. Above that speed the plan's slack to the road edge, radar walls and,
+  with a lane behind the line, the line (+ JAM_LINE_TOL) still bounds the offset. A car in the
+  blind spot on the shift side holds the offset where it is; JAM_BLIND_DIST without lines ends the shift."""
 
   def __init__(self):
     self.mode = JamMode.AUTO
@@ -783,6 +791,8 @@ class JamShift:
     self._edge = _Bound(BOUND_HOLD)  # toward-side limit from the road edge, from the lane centre
     self._plan = _Bound(BOUND_HOLD)  # toward-side limit from the plan, offset_used + slack
     self.target = 0.0  # m, toward the side (>= 0)
+    self.trim = 0.0  # m, <= 0, added to the lane-geometry target
+    self._blind = 0.0  # m driven without a lane line
     self.cause = LimitCause.NONE
     self.limited = False
 
@@ -824,10 +834,12 @@ class JamShift:
   def clear_bounds(self) -> None:
     self._edge.reset()
     self._plan.reset()
+    self.trim = 0.0
+    self._blind = 0.0
 
   def update_frame(self, model_v2, v_ego: float, cam: float, pos: LanePosition, lane_width: float | None,
                    half_width: float, offset_used: float, current: float, wall_bound: float | None,
-                   blindspot: bool) -> None:
+                   blindspot: bool, driver_override: bool = False) -> None:
     """Once per NEW model frame. cam: camera offset the frame was run with (real = model + cam);
     offset_used / current: offset (m, + = right) behind the frame / applied now; wall_bound: the
     guard's radar-wall bound toward the side (offset_used + slack), None without a wall."""
@@ -835,6 +847,7 @@ class JamShift:
     if s == 0:
       return
     cur = max(s * current, 0.0)
+    dist = max(float(v_ego), 0.0) * DT_MDL
     try:
       lines, probs = model_v2.laneLines, model_v2.laneLineProbs
       edges, edge_stds = model_v2.roadEdges, model_v2.roadEdgeStds
@@ -864,8 +877,8 @@ class JamShift:
           x = np.clip(np.array(GUARD_HORIZON) * float(v_ego), 3.0, min(40.0, float(px[-1])))
           track = _interp(x, model_v2.position)
           sl = []
-          if line_ok:
-            sl.append(float(np.min(s * (_interp(x, lines[i_line]) + cam - track))) - half_width - margin)
+          if line_ok and not cross:
+            sl.append(float(np.min(s * (_interp(x, lines[i_line]) + cam - track))) - half_width - margin + JAM_LINE_TOL)
           if edge_y is not None:
             sl.append(float(np.min(s * (_interp(x, edges[i_edge]) + cam - track))) - half_width - JAM_EDGE_MARGIN)
           sl = [v for v in sl if np.isfinite(v)]
@@ -879,9 +892,22 @@ class JamShift:
       target, cause = cur, LimitCause.NONE  # no lane width yet: hold
     else:
       target, cause = 0.5 * lane_width - half_width - margin, LimitCause.NONE
-    line_cause = LimitCause.RIGHT_LINE if s > 0 else LimitCause.LEFT_LINE
-    limits = [(self._edge.value, LimitCause.RIGHT_EDGE if s > 0 else LimitCause.LEFT_EDGE),
-              (self._plan.value, line_cause)]
+      edge_cause = LimitCause.RIGHT_EDGE if s > 0 else LimitCause.LEFT_EDGE
+      if self._edge.value is not None and self._edge.value < target:
+        target, cause = self._edge.value, edge_cause
+      # target is where the car should be; the trim is what the model adds by itself
+      if centre is not None and not driver_override:
+        err = target - s * -centre  # < 0: further to the side than wanted
+        if err > 0.0 or abs(cur - max(target + self.trim, 0.0)) < JAM_TRIM_SETTLED:
+          self.trim = float(np.clip(self.trim + err * dist / JAM_TRIM_DIST, -max(target, 0.0), 0.0))
+      target += self.trim
+    self._blind = self._blind + dist if centre is None else 0.0
+    if self._blind > JAM_BLIND_DIST:
+      target = 0.0
+    plan_cause = LimitCause.RIGHT_LINE if s > 0 else LimitCause.LEFT_LINE
+    if cross:
+      plan_cause = LimitCause.RIGHT_EDGE if s > 0 else LimitCause.LEFT_EDGE
+    limits = [(self._plan.value, plan_cause)]
     if v_ego > JAM_PLAN_MIN_SPEED:
       limits.append((wall_bound, LimitCause.RIGHT_WALL if s > 0 else LimitCause.LEFT_WALL))
     for lim, c in limits:
@@ -1022,7 +1048,8 @@ class DynamicLaneCentering:
     cap = JAM_CAP if self._jam_return or self.jam_on else LEGACY_CAMERA_CAP
     return float(np.clip(offset, -cap, cap))
 
-  def _jam_frame(self, model_v2, v_ego: float, cam: float, pos: LanePosition, lat_active: bool, blindspot) -> None:
+  def _jam_frame(self, model_v2, v_ego: float, cam: float, pos: LanePosition, lat_active: bool, blindspot,
+                 driver_override: bool = False) -> None:
     """Per NEW model frame: the jam side and its target."""
     side = self.jam.choose_side(pos)
     if side == 0 or not lat_active:
@@ -1030,7 +1057,7 @@ class DynamicLaneCentering:
     i = 0 if side > 0 else 1
     wall = self.guard._w[i].value
     self.jam.update_frame(model_v2, v_ego, cam, pos, self.lane_width, self.half_width, -cam, self.offset, wall,
-                          bool(blindspot[1] if side > 0 else blindspot[0]))
+                          bool(blindspot[1] if side > 0 else blindspot[0]), driver_override)
 
   def _ramp_offset(self, rate: float = OFFSET_RAMP_RATE) -> None:
     step = rate * DT_CTRL
@@ -1098,7 +1125,7 @@ class DynamicLaneCentering:
           left_margin = self.oncoming_margin if self.oncoming and not self.guard.near[1] else None
           self.guard.set_slack(plan_slack(model_v2, v_ego, cam, self.half_width, self.margin, walls, self.wall_margin,
                                           multi_lane, left_margin, not self.oncoming), -cam)
-          self._jam_frame(model_v2, v_ego, cam, pos, lat_active, blindspot)
+          self._jam_frame(model_v2, v_ego, cam, pos, lat_active, blindspot, driver_override)
       self._since_lane_change = min(self._since_lane_change + DT_CTRL, LC_SETTLE)
       self.guard.settling = self._since_lane_change < LC_SETTLE
       self.guard.single = pos == LanePosition.SINGLE
