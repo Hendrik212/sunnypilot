@@ -85,11 +85,12 @@ def _on():
 def test_dropout_is_bridged_then_released():
   c = _on()
   lead = NS(present=True, dRel=nrp.hold_gap(25.0), vLead=25.0)
-  c.update(_cs(), lead, 25.0, 35.0)
+  for _ in range(30):
+    c.update(_cs(), lead, 25.0, 35.0)
   gone = NS(present=False, dRel=0.0, vLead=0.0)
   for _ in range(int(nrp.HOLD_S / 0.05) - 1):
     assert c.update(_cs(), gone, 25.0, 35.0) == pytest.approx(25.0)
-  for _ in range(3):
+  for _ in range(5):
     c.update(_cs(), gone, 25.0, 35.0)
   assert c.v_target == 35.0 and not c.active
 
@@ -97,9 +98,10 @@ def test_dropout_is_bridged_then_released():
 def test_dropout_does_not_jump_to_the_next_car():
   c = _on()
   near, far = NS(present=True, dRel=25.0, vLead=25.0), NS(present=True, dRel=90.0, vLead=25.0)
-  c.update(_cs(), near, 25.0, 35.0)
+  for _ in range(30):
+    c.update(_cs(), near, 25.0, 35.0)
   assert c.update(_cs(), far, 25.0, 35.0) == pytest.approx(25.0)
-  for _ in range(int(nrp.HOLD_S / 0.05) + 1):
+  for _ in range(int(nrp.HOLD_S / 0.05) + 3):
     c.update(_cs(), far, 25.0, 35.0)
   assert c.v_target == pytest.approx(nrp.cap_speed(90.0, 25.0))
 
@@ -118,3 +120,14 @@ def test_left_speed_wobble_is_smoothed_but_braking_is_not():
   out = [c.update(_cs(), NS(present=True, dRel=gap, vLead=25.0 + 0.8 * np.sin(2 * np.pi * i * 0.05)), 25.0, 35.0) for i in range(200)]
   assert np.ptp(out[100:]) < 0.5  # 1.6 m/s peak to peak at 1 Hz going in
   assert c.update(_cs(), NS(present=True, dRel=gap, vLead=20.0), 25.0, 35.0) < 21.5
+
+
+def test_brief_false_track_is_not_carried_on():
+  # Dec 22 route 314 seg 115: a false 50 km/h car for a moment, then a real one passing at 124 km/h
+  c = _on()
+  for _ in range(8):
+    c.update(_cs(), NS(present=True, dRel=76.0, vLead=50 / 3.6), 87 / 3.6, 118 / 3.6)
+  gone = NS(present=False, dRel=0.0, vLead=0.0)
+  for _ in range(3):
+    c.update(_cs(), gone, 87 / 3.6, 118 / 3.6)
+  assert c.v_target == 118 / 3.6 and not c.active

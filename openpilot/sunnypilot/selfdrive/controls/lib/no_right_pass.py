@@ -35,6 +35,7 @@ V_BACK = 1.5            # m/s: at most this much slower than the left car, to op
 HOLD_S = 2.5            # s: carry a left car on after its track is lost
 V_LEFT_TAU = 1.0        # s: smoothing of the left car's speed; the raw value wobbles by 1-3 km/h (Dec 22 route 313)
 V_LEFT_JUMP = 3.0       # m/s: a larger change is another car or hard braking: take it unsmoothed
+HOLD_MIN_SEEN_S = 1.0   # s: only a car seen this long is carried on; a brief false track is dropped at once
 SAME_CAR_M = 8.0        # m: a track this close to the carried position is the same car
 D_MIN = 10.0            # m: smallest hold gap (bumper to the left car's rear)
 T_GAP = 1.0             # s: hold gap as time at the left car's speed (NoRightPassGap)
@@ -103,6 +104,7 @@ class NoRightPass:
     self.v_target = 255.0
     self.held: tuple[float, float] | None = None  # (dRel, vLead) of the last left car, carried on through dropouts
     self.held_t = 0.0
+    self.seen_t = 0.0  # how long the held car has been seen
 
   def _read_params(self):
     try:
@@ -130,16 +132,18 @@ class NoRightPass:
     if self.held is not None:
       self.held = (self.held[0] + (self.held[1] - v_ego) * self.dt, self.held[1])
       self.held_t += self.dt
-      if self.held_t > HOLD_S:
+      if self.held_t > (HOLD_S if self.seen_t >= HOLD_MIN_SEEN_S else 0.0) + 1.5 * self.dt:
         self.held = None
     if left_lead is not None and left_lead.present:
       v_left = left_lead.vLead
-      if self.held is not None and abs(left_lead.dRel - self.held[0]) < SAME_CAR_M and abs(v_left - self.held[1]) < V_LEFT_JUMP:
+      same = self.held is not None and abs(left_lead.dRel - self.held[0]) < SAME_CAR_M and abs(v_left - self.held[1]) < V_LEFT_JUMP
+      if same:
         v_left = self.held[1] + (v_left - self.held[1]) * self.dt / (V_LEFT_TAU + self.dt)
       seen = (left_lead.dRel, v_left)
       # a more distant car takes over at once only when it asks for less speed; otherwise the lost, nearer one runs out
       if self.held is None or cap_speed(*seen, self.t_gap) <= cap_speed(*self.held, self.t_gap) or \
          abs(seen[0] - self.held[0]) < SAME_CAR_M:
+        self.seen_t = self.seen_t + self.dt if same else 0.0
         self.held, self.held_t = seen, 0.0
     if self.held is None:
       return self.v_target
