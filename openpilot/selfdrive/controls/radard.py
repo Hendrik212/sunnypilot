@@ -63,8 +63,22 @@ class Track:
     self.K_C = kalman_params.C
     self.K_K = kalman_params.K
     self.kf = KF1D([[v_lead], [0.0]], self.K_A, self.K_C, self.K_K)
+    self.settling = False  # set by RadarD for new tracks when RadarTrackReset is on
+    self.calm = 0
+    self.calm_v0 = v_lead
 
   def update(self, d_rel: float, y_rel: float, v_rel: float, v_lead: float):
+    if self.settling and self.cnt > 0:
+      if abs(v_lead - self.vLead) < TRACK_SETTLE_STEP:
+        self.calm += 1
+      else:
+        self.calm, self.calm_v0 = 0, v_lead
+      self.settling = self.calm < TRACK_SETTLE_CALM and self.cnt < TRACK_SETTLE_MAX
+      if not self.settling and self.calm >= TRACK_SETTLE_CALM:
+        # start from the acceleration seen while calm, so a car that really brakes is not underestimated for another second
+        a = (v_lead - self.calm_v0) / (self.calm * DT_MDL)
+        self.kf.set_x([[v_lead], [min(max(a, -10.0), 3.0)]])
+
     # relative values, copy
     self.dRel = d_rel   # LONG_DIST
     self.yRel = y_rel   # -LAT_DIST
@@ -72,7 +86,9 @@ class Track:
     self.vLead = v_lead
 
     # computed velocity and accelerations
-    if self.cnt > 0:
+    if self.settling:
+      self.kf.set_x([[self.vLead], [0.0]])
+    elif self.cnt > 0:
       self.kf.update(self.vLead)
 
     self.vLeadK = float(self.kf.x[SPEED][0])
@@ -129,6 +145,14 @@ RADAR_LEAD_Y_GATE_MAX = 3.0
 TRACK_JUMP_D = 6.0    # m
 TRACK_JUMP_Y = 2.5    # m
 TRACK_JUMP_V = 5.0    # m/s
+# After an id moved to another object the radar's own speed estimate needs ~1 s to settle (Dec 22 route 314 seg 29:
+# 140, 124, 114, 105, 93, 81 km/h for a car at a steady 82), which the Kalman filter turned into aLeadK -14 m/s^2 and
+# a -3.5 m/s^2 brake. With RadarTrackReset on, a new or restarted track therefore reports its measured speed with no
+# acceleration until the speed has moved in small steps for TRACK_SETTLE_CALM updates. A real car braking hard moves
+# in small steps (-6 m/s^2 = 0.3 m/s per update) and is believed after those 0.5 s; its speed is used at once.
+TRACK_SETTLE_STEP = 0.7  # m/s per update
+TRACK_SETTLE_CALM = 10   # updates (0.5 s)
+TRACK_SETTLE_MAX = 40    # updates (2 s)
 
 
 def track_jumped(track: "Track", d_rel: float, y_rel: float, v_rel: float) -> bool:
@@ -339,6 +363,7 @@ class RadarD:
       # create the track if it doesn't exist or it's a new track
       if ids not in self.tracks or (self.track_reset and track_jumped(self.tracks[ids], rpt[0], rpt[1], rpt[2])):
         self.tracks[ids] = Track(ids, v_lead, self.kalman_params)
+        self.tracks[ids].settling = self.track_reset
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
 
     try:
