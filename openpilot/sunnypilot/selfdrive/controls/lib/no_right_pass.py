@@ -12,8 +12,13 @@ the car does not pass a vehicle in the lane to its left:
     A_PLAN before the gap shrinks to the hold gap, so the car eases off early instead of braking late.
     Hold gap = NoRightPassGap seconds (live param, default T_GAP) of the left car's speed, at least D_MIN:
     the car settles that far behind it, so a car moving back into our lane is not a lead right at the bumper.
+    Close to the hold gap the cap is proportional to the gap error (K_GAP), and inside it the cap goes up to
+    V_BACK below the left car's speed, so a gap that got too small opens again.
+  - the left car's speed is smoothed (V_LEFT_TAU): following its raw value made the car surge and brake in turn.
+  - radar tracks drop out for a moment (or the lane-line test misses them). The last left car is carried on at
+    its speed for HOLD_S, otherwise every dropout releases the car to the set speed and it surges into the gap.
   - German exception (§7(2a)): when the left lane crawls (< SLOW_LEFT_KPH), passing it at up to
-    SLOW_MARGIN_KPH faster is allowed.
+    SLOW_MARGIN_KPH faster is allowed; the margin fades in over SLOW_BLEND_KPH below that, without a step.
   - off below MIN_EGO_KPH (towns), while a blinker is on and for BLINKER_HOLD_S after, and while
     the driver presses the gas.
 """
@@ -24,12 +29,19 @@ import numpy as np
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 
-A_PLAN = 0.4            # m/s^2: deceleration the cap plans with
+A_PLAN = 0.3            # m/s^2: deceleration the cap plans with
+K_GAP = 0.1             # 1/s: closing/opening speed per metre of gap error near the hold gap
+V_BACK = 1.5            # m/s: at most this much slower than the left car, to open a gap that is too small
+HOLD_S = 2.5            # s: carry a left car on after its track is lost
+V_LEFT_TAU = 1.0        # s: smoothing of the left car's speed; the raw value wobbles by 1-3 km/h (Dec 22 route 313)
+V_LEFT_JUMP = 3.0       # m/s: a larger change is another car or hard braking: take it unsmoothed
+SAME_CAR_M = 8.0        # m: a track this close to the carried position is the same car
 D_MIN = 10.0            # m: smallest hold gap (bumper to the left car's rear)
 T_GAP = 1.0             # s: hold gap as time at the left car's speed (NoRightPassGap)
 T_GAP_RANGE = (0.5, 2.5)
 SLOW_LEFT_KPH = 60.0
 SLOW_MARGIN_KPH = 20.0
+SLOW_BLEND_KPH = 10.0
 MIN_EGO_KPH = 55.0
 BLINKER_HOLD_S = 3.0
 LOOKAHEAD = 150.0       # m
@@ -65,11 +77,18 @@ def hold_gap(v_left: float, t_gap: float = T_GAP) -> float:
   return max(D_MIN, t_gap * v_left)
 
 
-def cap_speed(v_ego: float, d_rel: float, v_left: float, t_gap: float = T_GAP) -> float:
-  """Highest speed that still lets the car slow to v_left (+ the crawl allowance) before the hold gap."""
-  allowance = SLOW_MARGIN_KPH * CV.KPH_TO_MS if v_left < SLOW_LEFT_KPH * CV.KPH_TO_MS else 0.0
-  closing = math.sqrt(2.0 * A_PLAN * max(d_rel - hold_gap(v_left, t_gap), 0.0))
-  return v_left + allowance + closing
+def cap_speed(d_rel: float, v_left: float, t_gap: float = T_GAP) -> float:
+  """Speed that closes to the hold gap with A_PLAN and settles there (+ the crawl allowance)."""
+  err = d_rel - hold_gap(v_left, t_gap)
+  err_lin = A_PLAN / K_GAP ** 2  # proportional up to here, constant deceleration beyond; both meet with equal slope
+  if err < err_lin:
+    closing = max(K_GAP * err, -V_BACK)
+  else:
+    closing = math.sqrt(2.0 * A_PLAN * (err - err_lin / 2.0))
+  crawl = min(max((SLOW_LEFT_KPH - v_left * CV.MS_TO_KPH) / SLOW_BLEND_KPH, 0.0), 1.0)
+  if closing < 0.0:
+    closing *= 1.0 - crawl  # passing is allowed: do not fall back
+  return v_left + crawl * SLOW_MARGIN_KPH * CV.KPH_TO_MS + closing
 
 
 class NoRightPass:
@@ -82,6 +101,8 @@ class NoRightPass:
     self.blinker_t = 1e9
     self.active = False
     self.v_target = 255.0
+    self.held: tuple[float, float] | None = None  # (dRel, vLead) of the last left car, carried on through dropouts
+    self.held_t = 0.0
 
   def _read_params(self):
     try:
@@ -103,10 +124,26 @@ class NoRightPass:
     self.active = False
     self.v_target = v_cruise
     if not self.enabled or CS.gasPressed or self.blinker_t < BLINKER_HOLD_S or v_ego < MIN_EGO_KPH * CV.KPH_TO_MS:
+      self.held = None
       return self.v_target
-    if left_lead is None or not left_lead.present:
+
+    if self.held is not None:
+      self.held = (self.held[0] + (self.held[1] - v_ego) * self.dt, self.held[1])
+      self.held_t += self.dt
+      if self.held_t > HOLD_S:
+        self.held = None
+    if left_lead is not None and left_lead.present:
+      v_left = left_lead.vLead
+      if self.held is not None and abs(left_lead.dRel - self.held[0]) < SAME_CAR_M and abs(v_left - self.held[1]) < V_LEFT_JUMP:
+        v_left = self.held[1] + (v_left - self.held[1]) * self.dt / (V_LEFT_TAU + self.dt)
+      seen = (left_lead.dRel, v_left)
+      # a more distant car takes over at once only when it asks for less speed; otherwise the lost, nearer one runs out
+      if self.held is None or cap_speed(*seen, self.t_gap) <= cap_speed(*self.held, self.t_gap) or \
+         abs(seen[0] - self.held[0]) < SAME_CAR_M:
+        self.held, self.held_t = seen, 0.0
+    if self.held is None:
       return self.v_target
-    cap = cap_speed(v_ego, left_lead.dRel, left_lead.vLead, self.t_gap)
+    cap = cap_speed(*self.held, self.t_gap)
     if cap < v_cruise:
       self.active = True
       self.v_target = cap
