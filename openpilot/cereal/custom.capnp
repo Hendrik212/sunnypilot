@@ -308,6 +308,8 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
     sccMap @2;
     speedLimitAssist @3;
     noRightPass @4;
+    navTurn @5;  # nav_turn_speed.py
+    navRamp @6;  # nav_ramp_speed.py
   }
 
   struct E2eAlerts {
@@ -602,7 +604,47 @@ struct RadarWallsSP @0xc2243c65e0340384 {
   }
 }
 
-struct CustomReserved13 @0xcd96dafb67a082d0 {
+# The head unit's Android Auto turn (sunnypilot/system/navlink/navlinkd.py).
+# Read by nav_turn_speed.py and nav_ramp_speed.py only (NavTurnSlowdown, NavRampSlowdown, both off by default).
+# turn* / distance come from the phone's old messages, rich* / lanes from the newer ones (Android Auto protocol 1.6).
+struct NavLinkSP @0xcd96dafb67a082d0 {
+  connected @0 :Bool;  # a packet with a good signature in the last 3 s
+  fresh @1 :Bool;  # connected, and the packet answered one of ours: not a replay
+  usable @2 :Bool;  # fresh, navigating, and the distance is at most 3 s old
+  peer @3 :Text;  # address the head unit sent from: tells the hotspot from the WireGuard way
+  rttMs @4 :Float32;  # -1 = not measured
+  packetAgeMs @5 :UInt32;
+  received @6 :UInt32;
+  lost @7 :UInt32;
+  rejected @8 :UInt32;
+
+  navActive @9 :Bool;
+  turnId @10 :UInt32;  # counts up with every new turn
+  turnEvent @11 :UInt8;  # 3 slight, 4 turn, 5 sharp, 6 U-turn, 7 on-ramp, 8 off-ramp, 9 fork, 10 merge, 11-13 roundabout, 14 straight, 19 destination
+  turnSide @12 :UInt8;  # 1 left, 2 right, 3 unspecified
+  roundaboutExit @13 :Int16;  # -1 = none
+  turnAngle @14 :Int16;  # -1 = none
+  road @15 :Text;
+  turnAgeMs @16 :UInt32;
+  hasDistance @17 :Bool;
+  distance @18 :Float32;  # m
+  timeToTurn @19 :Float32;  # s, -1 = unknown
+  distanceAgeMs @20 :UInt32;
+
+  richType @21 :UInt8;
+  richExitAngle @22 :Int16;
+  richRoad @23 :Text;
+  richAgeMs @24 :UInt32;
+  hasRichDistance @25 :Bool;
+  richDistance @26 :Float32;
+  richDistanceAgeMs @27 :UInt32;
+  advice @29 :Text;  # shown to the driver only: "", left, right (overtake_advice.py), exitLeft, exitRight (nav_lane_advice.py)
+  # the lane change the car would have made by itself. LOG ONLY, never wire this to control: nothing sees behind the car
+  shadowChange @30 :Text;  # "", left, right
+  shadowReason @31 :Text;  # the advice behind it
+  shadowBlocked @32 :Text;  # "", rearUnseen, carBeside
+  shadowCount @33 :UInt32;
+  lanes @28 :Text;  # leftmost first, e.g. "1|1|3*": 1 straight, 2/3 slight, 4/5 normal, 6/7 sharp, 8/9 U (left/right), * = take
 }
 
 struct CustomReserved14 @0xb057204d7deadf3f {

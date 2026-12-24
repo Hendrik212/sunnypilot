@@ -2689,7 +2689,7 @@ struct Event {
     radarWallsSP @137 :Custom.RadarWallsSP;
     # upstream has gpsLocationSP @136; ours is @138 so routes since Oct still decode lateralTuneStateSP
     gpsLocationSP @138 :Custom.GpsLocationSP;
-    customReserved13 @139 :Custom.CustomReserved13;
+    navLinkSP @139 :Custom.NavLinkSP;
     customReserved14 @140 :Custom.CustomReserved14;
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;

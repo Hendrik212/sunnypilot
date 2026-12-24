@@ -16,6 +16,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_crui
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
 from openpilot.sunnypilot.selfdrive.controls.lib.no_right_pass import NoRightPass
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_turn_speed import NavTurnSpeed
+from openpilot.sunnypilot.selfdrive.controls.lib.nav_ramp_speed import NavRampSpeed
 from openpilot.common.realtime import DT_MDL
 from openpilot.sunnypilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
@@ -47,6 +49,8 @@ class LongitudinalPlannerSP:
     self.corner_speed_warning = CornerSpeedWarning()
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
     self.no_right_pass = NoRightPass(DT_MDL)
+    self.nav_turn = NavTurnSpeed(DT_MDL)
+    self.nav_ramp = NavRampSpeed(DT_MDL)
 
     self.output_v_target = 0.
     self.output_a_target = 0.
@@ -85,9 +89,18 @@ class LongitudinalPlannerSP:
     left_lead = sm['radarWallsSP'].leftLead
     nrp_v = self.no_right_pass.update(CS, left_lead, v_ego, v_cruise) if self.openpilot_longitudinal else v_cruise
 
+    # off by default; navlinkd only runs with NavLink on, and the maneuver tests pass a dict without the service
+    nav_alive = getattr(sm, 'alive', {}).get('navLinkSP', False)
+    nav = sm['navLinkSP'] if nav_alive else None
+    nav_long = long_enabled and self.openpilot_longitudinal
+    nav_v = self.nav_turn.update(CS, nav, nav_alive, nav_long, v_ego, v_cruise)
+    ramp_v = self.nav_ramp.update(CS, sm['modelV2'], nav, nav_alive, nav_long, v_ego, v_cruise)
+
     targets = {
       LongitudinalPlanSource.cruise: (v_cruise, a_ego),
       LongitudinalPlanSource.noRightPass: (nrp_v, a_ego),
+      LongitudinalPlanSource.navTurn: (nav_v, a_ego),
+      LongitudinalPlanSource.navRamp: (ramp_v, a_ego),
       LongitudinalPlanSource.sccVision: (self.scc.vision.output_v_target, self.scc.vision.output_a_target),
       LongitudinalPlanSource.sccMap: (self.scc.map.output_v_target, self.scc.map.output_a_target),
       LongitudinalPlanSource.speedLimitAssist: (self.sla.output_v_target, self.sla.output_a_target),

@@ -71,6 +71,9 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def liveprobe(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("LiveProbe")
 
+def navlink(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return started and params.get_bool("NavLink")
+
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
@@ -195,6 +198,9 @@ procs += [
 
   # live probe for drive-time queries (sunnypilot/system/liveprobe)
   PythonProcess("liveprobe", "openpilot.sunnypilot.system.liveprobe.liveprobe", liveprobe),
+
+  # the head unit's Android Auto turn, log only (sunnypilot/system/navlink)
+  PythonProcess("navlinkd", "openpilot.sunnypilot.system.navlink.navlinkd", navlink),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]
