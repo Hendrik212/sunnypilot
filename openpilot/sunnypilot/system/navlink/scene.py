@@ -12,26 +12,38 @@ RADAR_TO_CAMERA = 1.52
 RANGE = 200.0
 ONCOMING_V = -5.0    # m/s over ground
 MOVING_V = 5.0
-MIN_SEEN = 5         # updates in a row before a track counts
+MIN_SEEN_S = 0.4     # a track counts once it was there this long without a gap
 MAX_CARS = 14
 SERVICES = ["carState", "carControl", "modelV2", "radarState", "radarTracks", "longitudinalPlan", "longitudinalPlanSP"]
 
 
-def _at(line, x: float) -> float:
-  return float(np.interp(x, line.x, line.y))
+Line = tuple[np.ndarray, np.ndarray]
+
+
+def _line(line) -> Line:
+  """Read out of the message once: each access to a capnp list converts all of it."""
+  return np.array(line.x), np.array(line.y)
+
+
+def _at(line: Line, x: float) -> float:
+  return float(np.interp(x, *line))
+
+
+def _points(line: Line) -> list[float]:
+  return [round(v, 1) for v in np.interp(XS, *line).tolist()]
 
 
 class SceneBuilder:
   def __init__(self):
-    self.seen: dict[int, int] = {}
+    self.seen: dict[int, float] = {}  # track id -> seconds
 
-  def cars(self, sm) -> list[tuple[float, float, float, int]]:
+  def cars(self, sm, dt: float) -> list[tuple[float, float, float, int]]:
     """(x, y right-positive, speed over ground, track id) of every radar track seen for a while and moving."""
     points = sm["radarTracks"].points if sm.alive["radarTracks"] else []
-    self.seen = {p.trackId: self.seen.get(p.trackId, 0) + 1 for p in points}
+    self.seen = {p.trackId: self.seen.get(p.trackId, -dt) + dt for p in points}
     v_ego = sm["carState"].vEgo
     return [(p.dRel + RADAR_TO_CAMERA, -p.yRel, p.vRel + v_ego, p.trackId) for p in points
-            if self.seen[p.trackId] >= MIN_SEEN and 0.0 < p.dRel < RANGE and abs(p.vRel + v_ego) > MOVING_V]
+            if self.seen[p.trackId] >= MIN_SEEN_S - 1e-6 and 0.0 < p.dRel < RANGE and abs(p.vRel + v_ego) > MOVING_V]
 
   @staticmethod
   def source(sm) -> str:
@@ -41,10 +53,10 @@ class SceneBuilder:
       return "model"
     return "lead" if first.startswith("lead") else str(sm["longitudinalPlanSP"].longitudinalPlanSource)
 
-  def build(self, sm) -> tuple[Scene | None, dict]:
+  def build(self, sm, dt: float = 0.1) -> tuple[Scene | None, dict]:
     cs, model = sm["carState"], sm["modelV2"]
-    ll, probs = model.laneLines, [float(p) for p in model.laneLineProbs]
-    ok = sm.alive["modelV2"] and sm.alive["carState"] and len(ll) == 4 and len(probs) == 4 and len(ll[0].x) > 1
+    lines, probs = model.laneLines, [float(p) for p in model.laneLineProbs]
+    ok = sm.alive["modelV2"] and sm.alive["carState"] and len(lines) == 4 and len(probs) == 4 and len(lines[0].x) > 1
     lead = sm["radarState"].leadOne
     engaged = bool(sm["carControl"].enabled and sm.alive["carControl"])
     v_set = float(cs.vCruiseCluster if cs.vCruiseCluster > 0 else cs.vCruise)
@@ -57,7 +69,8 @@ class SceneBuilder:
     if not ok:
       return None, out
 
-    cars = self.cars(sm)
+    ll = [_line(line) for line in lines]
+    cars = self.cars(sm, dt)
     followed = next((c for c in cars if lead.radar and c[3] == lead.radarTrackId), None) if lead.present else None
     sides: dict[str, Lead | None] = {"left": None, "right": None}
     oncoming = False
@@ -83,10 +96,10 @@ class SceneBuilder:
           sides[side] = Lead(x - RADAR_TO_CAMERA, v)
 
     out |= {
-      "ll": [[round(_at(line, x), 1) for x in XS] for line in ll], "lp": [round(p, 1) for p in probs],
-      "re": [[round(_at(line, x), 1) for x in XS] for line in model.roadEdges],
+      "ll": [_points(line) for line in ll], "lp": [round(p, 1) for p in probs],
+      "re": [_points(_line(line)) for line in model.roadEdges],
       "rs": [round(float(s), 1) for s in model.roadEdgeStds],
-      "path": [round(_at(model.position, x), 1) for x in XS] if len(model.position.x) > 1 else [],
+      "path": _points(_line(model.position)) if len(model.position.x) > 1 else [],
       "cars": shown[:MAX_CARS],
     }
     y0 = [_at(line, 0.0) for line in ll]

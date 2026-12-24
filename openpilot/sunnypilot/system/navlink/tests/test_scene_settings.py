@@ -37,7 +37,7 @@ class FakeSM(dict):
       one.radar, one.radarTrackId = len(lead) > 3, lead[3] if len(lead) > 3 else -1
 
 
-def built(sm, n=sc.MIN_SEEN):
+def built(sm, n=5):
   b = sc.SceneBuilder()
   for _ in range(n):
     out = b.build(sm)
@@ -64,7 +64,7 @@ def test_a_car_beyond_the_planners_lead_counts_as_ahead():
 
 def test_new_tracks_and_a_dead_radar_do_not_count():
   sm = FakeSM([(40, 3.6, 5)])
-  assert built(sm, sc.MIN_SEEN - 1)[0].left is None
+  assert built(sm, 4)[0].left is None
   assert built(FakeSM([(40, 3.6, 5)], n_tracks_alive=False))[0].left is None
 
 

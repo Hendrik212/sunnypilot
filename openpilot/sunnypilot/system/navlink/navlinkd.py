@@ -223,15 +223,19 @@ def main() -> None:
   builder, overtake, to_exit, shadow = SceneBuilder(), OvertakeAdvice(PUBLISH_S), ExitAdvice(PUBLISH_S), ShadowLaneChange(PUBLISH_S)
   values, ack, advised, turn = settings.read(params), {}, "", {}
   ip, ip_at = local_ip(), time.monotonic()
-  next_scene, n = time.monotonic(), 0
+  next_scene, built_at, n = time.monotonic(), time.monotonic(), 0
   while True:
     now = time.monotonic()
     if now >= next_scene:
       next_scene = max(next_scene + SCENE_S, now)
-      sm.update(0)
-      scene, view = builder.build(sm)
       n += 1
-      if n % round(PUBLISH_S / SCENE_S) == 0:
+      publish = n % round(PUBLISH_S / SCENE_S) == 0
+      watched = link.fresh(now) and link.msg.get("view") == 1
+      if publish or watched:
+        sm.update(0)
+        scene, view = builder.build(sm, now - built_at)
+        built_at = now
+      if publish:
         msg = messaging.new_message("navLinkSP", valid=True)
         nav = msg.navLinkSP
         link.fill(nav, now)
@@ -248,7 +252,7 @@ def main() -> None:
         pm.send("navLinkSP", msg)
       if n % 20 == 0:
         values = settings.read(params)  # also changed on the comma itself
-      if link.fresh(now) and link.msg.get("view") == 1:
+      if watched:
         body = {"v": 1, "sid": link.sid, "n": n, "adv": advised, "nav": turn, "p": values, "ack": ack, **view}
         try:
           sock.sendto(seal(link.key, b"S", body), (link.peer, PORT))
